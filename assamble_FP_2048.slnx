@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="assamble_FP_2048/assamble_FP_2048.vcxproj" />
+  <Project Path="assamble_FP_2048/assamble_FP_2048.vcxproj" Id="c816122b-76f1-4bd3-9b48-bbb6aeefc7fe" />
 </Solution>
