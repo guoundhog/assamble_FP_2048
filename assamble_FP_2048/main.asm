@@ -17,6 +17,8 @@ DIR_LEFT   = 0                          ; 方向代碼，對應 dirTable 的順�
 DIR_RIGHT  = 1
 DIR_UP     = 2
 DIR_DOWN   = 3
+KEY_RESTART = 4                         ; R 鍵：重新開始
+KEY_QUIT    = 5                         ; Q 鍵：離開遊戲
 
 ; ---------- 程序宣告（給 INVOKE 用） ----------
 ClearBoard      PROTO
@@ -26,6 +28,7 @@ RandomSetCell   PROTO
 RCToIndex       PROTO, row:DWORD, col:DWORD
 CountEmpty      PROTO
 GetLineIndex    PROTO, dir:DWORD, lineNo:DWORD, pos:DWORD
+GetInput        PROTO
 ; ************************************************************
 ; 暫時測試用，之後刪除
 DebugPrintBoard PROTO
@@ -62,6 +65,15 @@ dirTable  DWORD OFFSET lineLeft, OFFSET lineRight, OFFSET lineUp, OFFSET lineDow
 msgBoard  BYTE "Board:", 0
 msgEmpty  BYTE "Empty cells: ", 0
 msgLine   BYTE "Up direction, line 2 (column 2), top to bottom: ", 0
+msgInputPrompt BYTE "Press Arrow keys, R (restart), or Q (quit):", 0
+msgKeyLeft     BYTE "Input: LEFT", 0
+msgKeyRight    BYTE "Input: RIGHT", 0
+msgKeyUp       BYTE "Input: UP", 0
+msgKeyDown     BYTE "Input: DOWN", 0
+msgKeyRestart  BYTE "Input: RESTART", 0
+msgKeyQuit     BYTE "Input: QUIT", 0
+keyMsgTable    DWORD OFFSET msgKeyLeft, OFFSET msgKeyRight, OFFSET msgKeyUp
+               DWORD OFFSET msgKeyDown, OFFSET msgKeyRestart, OFFSET msgKeyQuit
 ; ************************************************************
 
 .code
@@ -112,6 +124,20 @@ ShowLine:
     cmp  ecx, BOARD_SIZE
     jb   ShowLine
     call Crlf
+
+    ; ===== 測試：讀取方向鍵、R、Q =====
+    call Crlf
+    mov  edx, OFFSET msgInputPrompt
+    call WriteString
+    call Crlf
+TestInputLoop:
+    INVOKE GetInput
+    mov  ebx, eax
+    mov  edx, keyMsgTable[ebx*4]
+    call WriteString
+    call Crlf
+    cmp  ebx, KEY_QUIT
+    jne  TestInputLoop
 ; ************************************************************
 
     exit
@@ -244,6 +270,64 @@ RS_NextCell:
 RS_Exit:
     ret
 RandomSetCell ENDP
+
+; ------------------------------------------------------------
+; GetInput
+; 等待玩家按下有效按鍵（方向鍵、R、Q），其他鍵忽略並繼續等待
+; 回傳：EAX = DIR_LEFT (0) / DIR_RIGHT (1) / DIR_UP (2) / DIR_DOWN (3)
+;           / KEY_RESTART (4) / KEY_QUIT (5)
+; 說明：使用 Irvine32 的 ReadKey（非阻塞），透過 DX 判斷 VirtualKeys.inc
+;       的方向鍵虛擬鍵碼（VK_LEFT/VK_RIGHT/VK_UP/VK_DOWN），
+;       透過 AL 判斷 R/r 與 Q/q
+; ------------------------------------------------------------
+GetInput PROC USES ebx edx
+GI_WaitKey:
+    mov  eax, 10                        ; 短暫休眠避免空轉吃滿 CPU
+    call Delay
+    call ReadKey                        ; 有按鍵時 ZF=0, DX=虛擬鍵碼, AL=ASCII
+    jz   GI_WaitKey                     ; 沒有按鍵就繼續等
+
+    ; 判斷方向鍵（VirtualKeys.inc 已由 Irvine32.inc 引入）
+    cmp  dx, VK_LEFT
+    je   GI_Left
+    cmp  dx, VK_RIGHT
+    je   GI_Right
+    cmp  dx, VK_UP
+    je   GI_Up
+    cmp  dx, VK_DOWN
+    je   GI_Down
+
+    ; 判斷 R / Q（不分大小寫）
+    cmp  al, 'r'
+    je   GI_Restart
+    cmp  al, 'R'
+    je   GI_Restart
+    cmp  al, 'q'
+    je   GI_Quit
+    cmp  al, 'Q'
+    je   GI_Quit
+
+    jmp  GI_WaitKey                     ; 其他鍵忽略，繼續等待
+
+GI_Left:
+    mov  eax, DIR_LEFT
+    ret
+GI_Right:
+    mov  eax, DIR_RIGHT
+    ret
+GI_Up:
+    mov  eax, DIR_UP
+    ret
+GI_Down:
+    mov  eax, DIR_DOWN
+    ret
+GI_Restart:
+    mov  eax, KEY_RESTART
+    ret
+GI_Quit:
+    mov  eax, KEY_QUIT
+    ret
+GetInput ENDP
 
 ; ************************************************************
 ; 暫時測試用，之後刪除：DebugPrintBoard（被 DrawBoard 取代）
