@@ -22,6 +22,7 @@ DIR_DOWN   = 3
 ClearBoard      PROTO
 GetCell         PROTO, idx:DWORD
 SetCell         PROTO, idx:DWORD, val:DWORD
+RandomSetCell   PROTO
 RCToIndex       PROTO, row:DWORD, col:DWORD
 CountEmpty      PROTO
 GetLineIndex    PROTO, dir:DWORD, lineNo:DWORD, pos:DWORD
@@ -76,6 +77,9 @@ main PROC
     INVOKE SetCell, eax, 4              ; 放 4
 
     INVOKE SetCell, 15, 2048            ; 右下角放 2048
+
+    ; ===== 測試：隨機數 =====
+    call Randomize
 
     ; ===== 測試：印出棋盤 =====
     mov  edx, OFFSET msgBoard
@@ -198,6 +202,48 @@ GetLineIndex PROC USES ebx esi, dir:DWORD, lineNo:DWORD, pos:DWORD
     movzx eax, BYTE PTR [ebx+eax]       ; 讀出索引（BYTE 擴充成 DWORD）
     ret
 GetLineIndex ENDP
+
+; ------------------------------------------------------------
+; RandomSetCell
+; 隨便選一個空格，放2或4
+; ------------------------------------------------------------
+RandomSetCell PROC USES ebx ecx edx esi edi
+    INVOKE CountEmpty
+    cmp eax, 0
+    je  RS_Exit                         ; 沒空格就離開
+
+    mov ebx, eax                        ; 保存空格數量
+    shl eax, 2                          ; 每個索引佔 DWORD，計算所需位元組
+    sub esp, eax                        ; 執行時配置空格索引陣列
+    mov edi, esp                        ; EDI 指向陣列起點
+
+    mov esi, 0                          ; 棋盤索引
+    mov edx, 0                          ; 陣列元素數量
+    mov ecx, CELL_COUNT
+GetEmptyCells:
+    cmp board[esi*4], 0
+    jne RS_NextCell
+    mov DWORD PTR [edi+edx*4], esi      ; 記錄空格的棋盤索引
+    inc edx
+RS_NextCell:
+    inc esi
+    loop GetEmptyCells
+
+    ; 隨機選一個空格
+    mov eax, ebx
+    call RandomRange
+    mov esi, DWORD PTR [edi+eax*4]      ; 取出棋盤索引
+    mov eax, 2
+    call RandomRange
+    inc eax                             ; 0->1, 1->2
+    shl eax, 1                          ; 1->2, 2->4
+    INVOKE SetCell, esi, eax
+
+    shl ebx, 2                          ; 還原執行時配置的 stack 空間
+    add esp, ebx
+RS_Exit:
+    ret
+RandomSetCell ENDP
 
 ; ************************************************************
 ; 暫時測試用，之後刪除：DebugPrintBoard（被 DrawBoard 取代）
