@@ -1,7 +1,7 @@
 ; ============================================================
 ; 2048 - 組合語言期末專題
-; 目前進度：棋盤資料結構 + 基本存取程序 + 暫時的測試輸出
-; 棋盤資料結構完成，下一步做畫面繪製
+; 目前進度：棋盤資料結構、隨機產生方塊、讀取按鍵、四個方向的移動與合併
+; 下一步：正式繪製（DrawBoard）與動畫
 ; --------代表區塊
 ; ********代表之後刪除
 ; ========代表小功能
@@ -12,6 +12,7 @@ INCLUDE Irvine32.inc
 ; ---------- 常數 ----------
 BOARD_SIZE = 4                          ; 棋盤邊長
 CELL_COUNT = BOARD_SIZE * BOARD_SIZE    ; 總格數 16
+MAX_MOVES  = CELL_COUNT                 ; 一回合最多記錄 16 筆移動
 
 DIR_LEFT   = 0                          ; 方向代碼，對應 dirTable 的順序
 DIR_RIGHT  = 1
@@ -29,9 +30,16 @@ RCToIndex       PROTO, row:DWORD, col:DWORD
 CountEmpty      PROTO
 GetLineIndex    PROTO, dir:DWORD, lineNo:DWORD, pos:DWORD
 GetInput        PROTO
+MoveTiles       PROTO, dir:DWORD
+SlideLine       PROTO, dir:DWORD, lineNo:DWORD
+AddMove         PROTO, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
 ; ************************************************************
 ; 暫時測試用，之後刪除
 DebugPrintBoard PROTO
+LoadBoard       PROTO, srcPtr:DWORD
+RunTest         PROTO, msgPtr:DWORD, boardPtr:DWORD, dir:DWORD
+PrintStatus     PROTO
+PrintMoves      PROTO
 ; ************************************************************
 
 .data
@@ -43,7 +51,8 @@ DebugPrintBoard PROTO
 ;    4  5  6  7
 ;    8  9 10 11
 ;   12 13 14 15
-board   DWORD CELL_COUNT DUP(0)
+board    DWORD CELL_COUNT DUP(0)
+oldBoard DWORD CELL_COUNT DUP(0)        ; 移動前的棋盤（之後動畫要用）
 
 score   DWORD 0                         ; 目前分數
 moved   BYTE  0                         ; 這回合是否有方塊移動（1 = 有）
@@ -60,84 +69,93 @@ lineDown  BYTE 12, 8, 4, 0,   13, 9, 5, 1,   14,10, 6, 2,   15,11, 7, 3
 ; 用方向代碼查出對應的索引表位址
 dirTable  DWORD OFFSET lineLeft, OFFSET lineRight, OFFSET lineUp, OFFSET lineDown
 
+; ---------- SlideLine 用的暫存 ----------
+outBuf    DWORD BOARD_SIZE DUP(0)       ; 處理後的一條線（pos 0 = 靠牆那格）
+outMerged BYTE  BOARD_SIZE DUP(0)       ; 這一格這回合是否已經合併過
+
+; ---------- 移動紀錄（之後動畫照這份播放） ----------
+; 只記錄「有移動」的方塊，沒動的方塊不記錄
+moveFrom  BYTE  MAX_MOVES DUP(0)        ; 起點棋盤索引
+moveTo    BYTE  MAX_MOVES DUP(0)        ; 終點棋盤索引
+moveVal   DWORD MAX_MOVES DUP(0)        ; 移動的方塊原本的數值
+moveMerge BYTE  MAX_MOVES DUP(0)        ; 1 = 移到終點後與那格合併
+moveCount DWORD 0                       ; 這回合記錄了幾筆
+
 ; ************************************************************
-; 暫時測試用，之後刪除：測試訊息（英文避免主控台中文亂碼）
-msgBoard  BYTE "Board:", 0
-msgEmpty  BYTE "Empty cells: ", 0
-msgLine   BYTE "Up direction, line 2 (column 2), top to bottom: ", 0
+; 暫時測試用，之後刪除：測試盤面與訊息（英文避免主控台中文亂碼）
+;
+; 測試盤面（每一列是一個測試情境，往左移動時）：
+;   2 2 2 2  ->  4 4 0 0   （同一回合一格只能合併一次）
+;   2 2 4 0  ->  4 4 0 0   （合併出的 4 不會再跟 4 合併）
+;   4 0 0 4  ->  8 0 0 0   （中間有空格也能合併）
+;   2 4 2 4  ->  2 4 2 4   （不能動）
+testBoard   DWORD 2,2,2,2,  2,2,4,0,  4,0,0,4,  2,4,2,4
+noMoveBoard DWORD 2,4,0,0,  0,0,0,0,  0,0,0,0,  0,0,0,0
+
+tLeft    BYTE "=== Test 1: LEFT ===", 0
+tRight   BYTE "=== Test 2: RIGHT ===", 0
+tUp      BYTE "=== Test 3: UP ===", 0
+tDown    BYTE "=== Test 4: DOWN ===", 0
+tNoMove  BYTE "=== Test 5: LEFT, nothing can move ===", 0
+msgScore BYTE "Score: ", 0
+msgMoved BYTE "   Moved: ", 0
+msgCount BYTE "   Moves recorded: ", 0
+msgMoves BYTE "Move records (from -> to, value):", 0
+msgArrow BYTE " -> ", 0
+msgValue BYTE "   value ", 0
+msgMerge BYTE "   (merge)", 0
+msgPlay  BYTE "=== Test 6: play with arrow keys ===", 0
 msgInputPrompt BYTE "Press Arrow keys, R (restart), or Q (quit):", 0
-msgKeyLeft     BYTE "Input: LEFT", 0
-msgKeyRight    BYTE "Input: RIGHT", 0
-msgKeyUp       BYTE "Input: UP", 0
-msgKeyDown     BYTE "Input: DOWN", 0
-msgKeyRestart  BYTE "Input: RESTART", 0
-msgKeyQuit     BYTE "Input: QUIT", 0
-keyMsgTable    DWORD OFFSET msgKeyLeft, OFFSET msgKeyRight, OFFSET msgKeyUp
-               DWORD OFFSET msgKeyDown, OFFSET msgKeyRestart, OFFSET msgKeyQuit
 ; ************************************************************
 
 .code
 main PROC
+    call Randomize                      ; 亂數種子，整個程式只需要呼叫一次
+
 ; ************************************************************
 ; 暫時測試用，之後刪除：main 裡的測試程式（之後換成遊戲迴圈）
-    ; ===== 測試：建立一個盤面 =====
+    ; ===== 測試 1~5：固定盤面測試四個方向 =====
+    INVOKE RunTest, OFFSET tLeft, OFFSET testBoard, DIR_LEFT
+    INVOKE PrintMoves
+    INVOKE RunTest, OFFSET tRight, OFFSET testBoard, DIR_RIGHT
+    INVOKE RunTest, OFFSET tUp, OFFSET testBoard, DIR_UP
+    INVOKE RunTest, OFFSET tDown, OFFSET testBoard, DIR_DOWN
+    INVOKE RunTest, OFFSET tNoMove, OFFSET noMoveBoard, DIR_LEFT
+    call Crlf
+    call WaitMsg                        ; 看完結果按任意鍵進入測試 6
+
+    ; ===== 測試 6：用方向鍵實際玩（簡易版遊戲迴圈） =====
     INVOKE ClearBoard
-
-    INVOKE SetCell, 0, 2                ; 左上角放 2
-
-    INVOKE RCToIndex, 1, 2              ; 第 1 列第 2 行 -> 索引 6
-    INVOKE SetCell, eax, 4              ; 放 4
-
-    INVOKE SetCell, 15, 2048            ; 右下角放 2048
-
-    ; ===== 測試：隨機數 =====
-    call Randomize
-
-    ; ===== 測試：印出棋盤 =====
-    mov  edx, OFFSET msgBoard
+    INVOKE RandomSetCell
+    INVOKE RandomSetCell
+PlayLoop:
+    call Clrscr
+    mov  edx, OFFSET msgPlay
     call WriteString
-    call Crlf
-    INVOKE DebugPrintBoard
-    call Crlf
-
-    ; ===== 測試：計算空格（應該是 13） =====
-    mov  edx, OFFSET msgEmpty
-    call WriteString
-    INVOKE CountEmpty
-    call WriteDec
-    call Crlf
-    call Crlf
-
-    ; ===== 測試：方向索引表 =====
-    ; 往上的第 2 條線 = 第 2 行，由上到下是索引 2, 6, 10, 14
-    ; 盤面上應該印出 0 4 0 0
-    mov  edx, OFFSET msgLine
-    call WriteString
-    mov  ecx, 0                         ; pos = 0..3
-ShowLine:
-    INVOKE GetLineIndex, DIR_UP, 2, ecx ; EAX = 棋盤索引
-    INVOKE GetCell, eax                 ; EAX = 該格數值
-    call WriteDec
-    mov  al, ' '
-    call WriteChar
-    inc  ecx
-    cmp  ecx, BOARD_SIZE
-    jb   ShowLine
-    call Crlf
-
-    ; ===== 測試：讀取方向鍵、R、Q =====
     call Crlf
     mov  edx, OFFSET msgInputPrompt
     call WriteString
     call Crlf
-TestInputLoop:
-    INVOKE GetInput
-    mov  ebx, eax
-    mov  edx, keyMsgTable[ebx*4]
-    call WriteString
     call Crlf
-    cmp  ebx, KEY_QUIT
-    jne  TestInputLoop
+    INVOKE DebugPrintBoard
+    INVOKE PrintStatus
+
+    INVOKE GetInput
+    cmp  eax, KEY_QUIT
+    je   PlayEnd
+    cmp  eax, KEY_RESTART
+    jne  PlayMove
+    INVOKE ClearBoard                   ; R：重新開始
+    INVOKE RandomSetCell
+    INVOKE RandomSetCell
+    jmp  PlayLoop
+PlayMove:
+    INVOKE MoveTiles, eax               ; 方向鍵：移動
+    cmp  moved, 0
+    je   PlayLoop                       ; 沒有方塊移動就不產生新方塊
+    INVOKE RandomSetCell
+    jmp  PlayLoop
+PlayEnd:
 ; ************************************************************
 
     exit
@@ -145,7 +163,7 @@ main ENDP
 
 ; ------------------------------------------------------------
 ; ClearBoard
-; 清空棋盤，分數與 moved 歸零
+; 清空棋盤，分數、moved、移動紀錄歸零
 ; ------------------------------------------------------------
 ClearBoard PROC USES ecx edi
     mov  edi, 0
@@ -157,6 +175,7 @@ CB_Loop:
 
     mov  score, 0
     mov  moved, 0
+    mov  moveCount, 0
     ret
 ClearBoard ENDP
 
@@ -231,7 +250,7 @@ GetLineIndex ENDP
 
 ; ------------------------------------------------------------
 ; RandomSetCell
-; 隨便選一個空格，放2或4
+; 隨便選一個空格，放 2 或 4（2 的機率 90%，4 的機率 10%，同原版 2048）
 ; ------------------------------------------------------------
 RandomSetCell PROC USES ebx ecx edx esi edi
     INVOKE CountEmpty
@@ -259,10 +278,17 @@ RS_NextCell:
     mov eax, ebx
     call RandomRange
     mov esi, DWORD PTR [edi+eax*4]      ; 取出棋盤索引
-    mov eax, 2
+
+    ; 決定放 2 還是 4：RandomRange(10) 得到 0~9，只有 0 放 4
+    mov eax, 10
     call RandomRange
-    inc eax                             ; 0->1, 1->2
-    shl eax, 1                          ; 1->2, 2->4
+    cmp eax, 0
+    je  RS_Four
+    mov eax, 2
+    jmp RS_Set
+RS_Four:
+    mov eax, 4
+RS_Set:
     INVOKE SetCell, esi, eax
 
     shl ebx, 2                          ; 還原執行時配置的 stack 空間
@@ -329,12 +355,149 @@ GI_Quit:
     ret
 GetInput ENDP
 
-; ************************************************************
-; 暫時測試用，之後刪除：DebugPrintBoard（被 DrawBoard 取代）
 ; ------------------------------------------------------------
-; DebugPrintBoard
-; 暫時用的測試輸出：用數字印出 4x4 棋盤
-; 之後會被正式的 DrawBoard 取代
+; MoveTiles
+; 輸入：dir = 方向代碼
+; 結果：board 更新、score 增加、moved 設定、移動紀錄寫入
+; ------------------------------------------------------------
+MoveTiles PROC USES eax ecx esi, dir:DWORD
+    ; ===== 備份移動前的棋盤（動畫要從舊盤面開始畫） =====
+    mov  esi, 0
+    mov  ecx, CELL_COUNT
+MT_Copy:
+    mov  eax, board[esi*4]
+    mov  oldBoard[esi*4], eax
+    inc  esi
+    loop MT_Copy
+
+    mov  moved, 0
+    mov  moveCount, 0
+
+    ; ===== 4 條線各處理一次 =====
+    mov  ecx, 0
+MT_Line:
+    INVOKE SlideLine, dir, ecx
+    inc  ecx
+    cmp  ecx, BOARD_SIZE
+    jb   MT_Line
+    ret
+MoveTiles ENDP
+
+; ------------------------------------------------------------
+; SlideLine
+; 處理一條 4 格的線：方塊往 pos 0 那側擠，相同數字合併
+; 輸入：dir = 方向代碼，lineNo = 第幾條線 (0..3)
+;
+; 做法：一次掃描
+;   target = 下一個方塊要放的位置
+;   依序看 src = 0..3 的每一格：
+;     空格 -> 跳過
+;     跟 target-1 那格相同，且那格這回合還沒合併過 -> 合併
+;     否則 -> 放到 target，target + 1
+;
+; 暫存器用途：
+;   ESI = src（目前看的格子，線上位置）
+;   EDI = target（下一個要放的位置）
+;   EBX = src 對應的棋盤索引
+;   EDX = 目前方塊的數值
+; ------------------------------------------------------------
+SlideLine PROC USES eax ebx ecx edx esi edi, dir:DWORD, lineNo:DWORD
+    ; ===== 清空暫存 =====
+    mov  ecx, 0
+SL_Clear:
+    mov  outBuf[ecx*4], 0
+    mov  outMerged[ecx], 0
+    inc  ecx
+    cmp  ecx, BOARD_SIZE
+    jb   SL_Clear
+
+    mov  edi, 0                         ; target = 0
+    mov  esi, 0                         ; src = 0
+SL_Loop:
+    INVOKE GetLineIndex, dir, lineNo, esi
+    mov  ebx, eax                       ; EBX = src 的棋盤索引
+    mov  edx, board[ebx*4]              ; EDX = 數值
+    cmp  edx, 0
+    je   SL_Next                        ; 空格，跳過
+
+    ; ===== 能不能跟前一個放好的方塊合併？ =====
+    cmp  edi, 0
+    je   SL_Place                       ; 前面還沒有方塊
+    cmp  outBuf[edi*4-4], edx
+    jne  SL_Place                       ; 數字不同
+    cmp  outMerged[edi-1], 0
+    jne  SL_Place                       ; 那格這回合已經合併過
+
+    ; ===== 合併 =====
+    shl  outBuf[edi*4-4], 1             ; 數值 x2
+    mov  outMerged[edi-1], 1
+    mov  eax, edx
+    shl  eax, 1
+    add  score, eax                     ; 分數加上合併後的數值
+
+    lea  ecx, [edi-1]                   ; 終點 = target - 1
+    INVOKE GetLineIndex, dir, lineNo, ecx
+    INVOKE AddMove, ebx, eax, edx, 1
+    mov  moved, 1
+    jmp  SL_Next
+
+    ; ===== 放到 target =====
+SL_Place:
+    mov  outBuf[edi*4], edx
+    cmp  esi, edi
+    je   SL_Stay                        ; 原地沒動，不記錄
+    INVOKE GetLineIndex, dir, lineNo, edi
+    INVOKE AddMove, ebx, eax, edx, 0
+    mov  moved, 1
+SL_Stay:
+    inc  edi
+
+SL_Next:
+    inc  esi
+    cmp  esi, BOARD_SIZE
+    jb   SL_Loop
+
+    ; ===== 把結果寫回棋盤 =====
+    mov  esi, 0
+SL_Write:
+    INVOKE GetLineIndex, dir, lineNo, esi
+    mov  edx, outBuf[esi*4]
+    mov  board[eax*4], edx
+    inc  esi
+    cmp  esi, BOARD_SIZE
+    jb   SL_Write
+    ret
+SlideLine ENDP
+
+; ------------------------------------------------------------
+; AddMove
+; 新增一筆移動紀錄
+; 輸入：fromIdx、toIdx = 棋盤索引，val = 方塊數值，isMerge = 1 表示合併
+; ------------------------------------------------------------
+AddMove PROC USES eax ebx, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
+    mov  ebx, moveCount
+    cmp  ebx, MAX_MOVES
+    jae  AM_Done                        ; 保險：超過上限就不記
+
+    mov  eax, fromIdx
+    mov  moveFrom[ebx], al
+    mov  eax, toIdx
+    mov  moveTo[ebx], al
+    mov  eax, val
+    mov  moveVal[ebx*4], eax
+    mov  eax, isMerge
+    mov  moveMerge[ebx], al
+    inc  moveCount
+AM_Done:
+    ret
+AddMove ENDP
+
+; ************************************************************
+; 暫時測試用，之後刪除：以下全部是測試用程序
+; ************************************************************
+
+; ------------------------------------------------------------
+; DebugPrintBoard：用數字印出 4x4 棋盤（之後被 DrawBoard 取代）
 ; ------------------------------------------------------------
 DebugPrintBoard PROC USES eax ecx esi
     mov  esi, 0
@@ -354,6 +517,99 @@ DP_Col:
     loop DP_Row
     ret
 DebugPrintBoard ENDP
+
+; ------------------------------------------------------------
+; LoadBoard：把指定的 16 格資料複製進 board，分數歸零
+; 輸入：srcPtr = 測試盤面的位址
+; ------------------------------------------------------------
+LoadBoard PROC USES eax ecx esi edi, srcPtr:DWORD
+    mov  esi, srcPtr
+    mov  edi, 0
+    mov  ecx, CELL_COUNT
+LB_Loop:
+    mov  eax, [esi+edi*4]
+    mov  board[edi*4], eax
+    inc  edi
+    loop LB_Loop
+
+    mov  score, 0
+    mov  moved, 0
+    mov  moveCount, 0
+    ret
+LoadBoard ENDP
+
+; ------------------------------------------------------------
+; RunTest：載入盤面 -> 往指定方向移動 -> 印出結果
+; ------------------------------------------------------------
+RunTest PROC USES edx, msgPtr:DWORD, boardPtr:DWORD, dir:DWORD
+    call Crlf
+    mov  edx, msgPtr
+    call WriteString
+    call Crlf
+    INVOKE LoadBoard, boardPtr
+    INVOKE MoveTiles, dir
+    INVOKE DebugPrintBoard
+    INVOKE PrintStatus
+    ret
+RunTest ENDP
+
+; ------------------------------------------------------------
+; PrintStatus：印出分數、moved、移動紀錄筆數
+; ------------------------------------------------------------
+PrintStatus PROC USES eax edx
+    mov  edx, OFFSET msgScore
+    call WriteString
+    mov  eax, score
+    call WriteDec
+
+    mov  edx, OFFSET msgMoved
+    call WriteString
+    movzx eax, moved
+    call WriteDec
+
+    mov  edx, OFFSET msgCount
+    call WriteString
+    mov  eax, moveCount
+    call WriteDec
+    call Crlf
+    ret
+PrintStatus ENDP
+
+; ------------------------------------------------------------
+; PrintMoves：印出每一筆移動紀錄
+; ------------------------------------------------------------
+PrintMoves PROC USES eax ecx edx
+    mov  edx, OFFSET msgMoves
+    call WriteString
+    call Crlf
+
+    mov  ecx, 0
+PM_Loop:
+    cmp  ecx, moveCount
+    jae  PM_Done
+
+    movzx eax, moveFrom[ecx]
+    call WriteDec
+    mov  edx, OFFSET msgArrow
+    call WriteString
+    movzx eax, moveTo[ecx]
+    call WriteDec
+    mov  edx, OFFSET msgValue
+    call WriteString
+    mov  eax, moveVal[ecx*4]
+    call WriteDec
+
+    cmp  moveMerge[ecx], 0
+    je   PM_NoMerge
+    mov  edx, OFFSET msgMerge
+    call WriteString
+PM_NoMerge:
+    call Crlf
+    inc  ecx
+    jmp  PM_Loop
+PM_Done:
+    ret
+PrintMoves ENDP
 ; ************************************************************
 
 END main
