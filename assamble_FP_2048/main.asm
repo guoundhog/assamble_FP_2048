@@ -110,6 +110,7 @@ msgPlay  BYTE "=== Test 6: play with arrow keys ===", 0
 msgInputPrompt BYTE "Press Arrow keys, R (restart), or Q (quit):", 0
 msgGameOver BYTE "GAME OVER! There are no more moves!", 0
 msgWin   BYTE "CONGRATULATIONS! You reached 2048!", 0
+msgEndPrompt BYTE "Press R to restart, or Q to quit:", 0
 ; ************************************************************
 
 .code
@@ -146,13 +147,26 @@ PlayLoop:
 
     call ENDGAME
     cmp eax, 0
-    je PlayEnd
+    jne PlayWaitInput
 
+    mov  edx, OFFSET msgEndPrompt
+    call WriteString
+    call Crlf
+PlayEndWait:
+    INVOKE GetInput
+    cmp  eax, KEY_QUIT
+    je   PlayEnd
+    cmp  eax, KEY_RESTART
+    je   PlayRestart
+    jmp  PlayEndWait
+
+PlayWaitInput:
     INVOKE GetInput
     cmp  eax, KEY_QUIT
     je   PlayEnd
     cmp  eax, KEY_RESTART
     jne  PlayMove
+PlayRestart:
     INVOKE ClearBoard                   ; R：重新開始
     INVOKE RandomSetCell
     INVOKE RandomSetCell
