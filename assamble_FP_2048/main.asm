@@ -33,6 +33,8 @@ GetInput        PROTO
 MoveTiles       PROTO, dir:DWORD
 SlideLine       PROTO, dir:DWORD, lineNo:DWORD
 AddMove         PROTO, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
+GetCanMove      PROTO
+ENDGAME         PROTO
 ; ************************************************************
 ; 暫時測試用，之後刪除
 DebugPrintBoard PROTO
@@ -106,6 +108,8 @@ msgValue BYTE "   value ", 0
 msgMerge BYTE "   (merge)", 0
 msgPlay  BYTE "=== Test 6: play with arrow keys ===", 0
 msgInputPrompt BYTE "Press Arrow keys, R (restart), or Q (quit):", 0
+msgGameOver BYTE "GAME OVER! There are no more moves!", 0
+msgWin   BYTE "CONGRATULATIONS! You reached 2048!", 0
 ; ************************************************************
 
 .code
@@ -129,6 +133,9 @@ main PROC
     INVOKE RandomSetCell
     INVOKE RandomSetCell
 PlayLoop:
+    call ENDGAME
+    cmp eax, 0
+    je PlayEnd
     call Clrscr
     mov  edx, OFFSET msgPlay
     call WriteString
@@ -156,6 +163,7 @@ PlayMove:
     INVOKE RandomSetCell
     jmp  PlayLoop
 PlayEnd:
+    
 ; ************************************************************
 
     exit
@@ -470,6 +478,46 @@ SL_Write:
 SlideLine ENDP
 
 ; ------------------------------------------------------------
+; GetCanMove
+; 回傳：EAX = 1 表示能動，0表示不能動
+; 有水平／垂直相鄰的相同數字即可移動
+; ------------------------------------------------------------
+GetCanMove PROC USES ebx esi
+    mov  esi, 0
+GCM_Loop:
+    mov  eax, board[esi*4]
+    ; 檢查右側相鄰格（不可跨列）
+    mov  ebx, esi
+    and  ebx, BOARD_SIZE-1
+    cmp  ebx, BOARD_SIZE-1
+    je   GCM_CheckDown
+    mov  ebx, esi
+    inc  ebx
+    cmp  eax, board[ebx*4]
+    je   GCM_Yes
+
+GCM_CheckDown:
+    ; 檢查下方相鄰格（不可超出棋盤）
+    cmp  esi, CELL_COUNT-BOARD_SIZE
+    jae  GCM_Next
+    mov  ebx, esi
+    add  ebx, BOARD_SIZE
+    cmp  eax, board[ebx*4]
+    je   GCM_Yes
+
+GCM_Next:
+    inc  esi
+    cmp  esi, CELL_COUNT
+    jb   GCM_Loop
+
+    mov  eax, 0
+    ret
+GCM_Yes:
+    mov  eax, 1
+    ret
+GetCanMove ENDP
+
+; ------------------------------------------------------------
 ; AddMove
 ; 新增一筆移動紀錄
 ; 輸入：fromIdx、toIdx = 棋盤索引，val = 方塊數值，isMerge = 1 表示合併
@@ -612,4 +660,38 @@ PM_Done:
 PrintMoves ENDP
 ; ************************************************************
 
+; ------------------------------------------------------------
+; ENDGAME : 檢查遊戲是否結束（沒有空格且不能移動）
+; ------------------------------------------------------------
+ENDGAME PROC USES ecx
+    mov ecx, 0
+    INVOKE CountEmpty
+    cmp  eax, 0
+    jne  EG_NotEnd                       ; 還有空格，遊戲沒結束
+
+    ; 已經2048獲勝
+Detect2048:
+    mov eax, board[ecx*4]
+    cmp eax, 2048
+    je  EG_Win
+    inc ecx
+    cmp ecx, CELL_COUNT
+    jb  Detect2048
+
+    ; 看能否移動
+    INVOKE GetCanMove
+    cmp  eax, 0
+    jne  EG_NotEnd                       ; 還能移動，遊戲沒結束
+    mov  edx, OFFSET msgGameOver
+    call WriteString
+    call Crlf
+    ret
+EG_NotEnd:
+    ret
+EG_Win:
+    mov  edx, OFFSET msgWin
+    call WriteString
+    call Crlf
+    ret
+ENDGAME ENDP
 END main

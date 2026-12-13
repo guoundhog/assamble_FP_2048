@@ -1,0 +1,1449 @@
+Microsoft (R) Macro Assembler Version 14.52.37032.0	    12/13/26 10:20:26
+main.asm						     Page 1 - 1
+
+
+				; ============================================================
+				; 2048 - 組合語言期末專題
+				; 目前進度：棋盤資料結構、隨機產生方塊、讀取按鍵、四個方向的移動與合併
+				; 下一步：正式繪製（DrawBoard）與動畫
+				; --------代表區塊
+				; ********代表之後刪除
+				; ========代表小功能
+				
+				; ============================================================
+				INCLUDE Irvine32.inc
+			      C ; Include file for Irvine32.lib             (Irvine32.inc)
+			      C 
+			      C ;OPTION CASEMAP:NONE		; optional: make identifiers case-sensitive
+			      C 
+			      C INCLUDE SmallWin.inc		; MS-Windows prototypes, structures, and constants
+			      C .NOLIST
+			      C .LIST
+			      C 
+			      C INCLUDE VirtualKeys.inc
+			      C ; VirtualKeys.inc
+			      C .NOLIST
+			      C .LIST
+			      C 
+			      C 
+			      C .NOLIST
+			      C .LIST
+			      C 
+				
+				; ---------- 常數 ----------
+ = 00000004			BOARD_SIZE = 4                          ; 棋盤邊長
+ = 00000010			CELL_COUNT = BOARD_SIZE * BOARD_SIZE    ; 總格數 16
+ = 00000010			MAX_MOVES  = CELL_COUNT                 ; 一回合最多記錄 16 筆移動
+				
+ = 00000000			DIR_LEFT   = 0                          ; 方向代碼，對應 dirTable 的順序
+ = 00000001			DIR_RIGHT  = 1
+ = 00000002			DIR_UP     = 2
+ = 00000003			DIR_DOWN   = 3
+ = 00000004			KEY_RESTART = 4                         ; R 鍵：重新開始
+ = 00000005			KEY_QUIT    = 5                         ; Q 鍵：離開遊戲
+				
+				; ---------- 程序宣告（給 INVOKE 用） ----------
+				ClearBoard      PROTO
+				GetCell         PROTO, idx:DWORD
+				SetCell         PROTO, idx:DWORD, val:DWORD
+				RandomSetCell   PROTO
+				RCToIndex       PROTO, row:DWORD, col:DWORD
+				CountEmpty      PROTO
+				GetLineIndex    PROTO, dir:DWORD, lineNo:DWORD, pos:DWORD
+				GetInput        PROTO
+				MoveTiles       PROTO, dir:DWORD
+				SlideLine       PROTO, dir:DWORD, lineNo:DWORD
+				AddMove         PROTO, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
+				GetCanMove      PROTO
+				ENDGAME         PROTO
+				; ************************************************************
+				; 暫時測試用，之後刪除
+				DebugPrintBoard PROTO
+				LoadBoard       PROTO, srcPtr:DWORD
+				RunTest         PROTO, msgPtr:DWORD, boardPtr:DWORD, dir:DWORD
+				PrintStatus     PROTO
+				PrintMoves      PROTO
+				; ************************************************************
+				
+ 00000000			.data
+				; ---------- 棋盤 ----------
+				; 一維陣列存 4x4 棋盤，索引 = 列 * 4 + 行，0 代表空格
+				;
+				;   索引配置：
+				;    0  1  2  3
+				;    4  5  6  7
+				;    8  9 10 11
+				;   12 13 14 15
+ 00000000  00000010 [		board    DWORD CELL_COUNT DUP(0)
+	    00000000
+	   ]
+ 00000040  00000010 [		oldBoard DWORD CELL_COUNT DUP(0)        ; 移動前的棋盤（之後動畫要用）
+	    00000000
+	   ]
+				
+ 00000080 00000000		score   DWORD 0                         ; 目前分數
+ 00000084 00			moved   BYTE  0                         ; 這回合是否有方塊移動（1 = 有）
+				
+				; ---------- 方向索引表 ----------
+				; 每個方向 4 條線，每條線 4 格，共 16 個索引
+				; 每條線的第一格 = 方塊要擠過去的那一側
+				; 這樣四個方向都能用同一個 SlideLine 處理
+ 00000085 00 01 02 03 04	lineLeft  BYTE  0, 1, 2, 3,    4, 5, 6, 7,    8, 9,10,11,   12,13,14,15
+	   05 06 07 08 09
+	   0A 0B 0C 0D 0E
+	   0F
+ 00000095 03 02 01 00 07	lineRight BYTE  3, 2, 1, 0,    7, 6, 5, 4,   11,10, 9, 8,   15,14,13,12
+	   06 05 04 0B 0A
+	   09 08 0F 0E 0D
+	   0C
+ 000000A5 00 04 08 0C 01	lineUp    BYTE  0, 4, 8,12,    1, 5, 9,13,    2, 6,10,14,    3, 7,11,15
+	   05 09 0D 02 06
+	   0A 0E 03 07 0B
+	   0F
+ 000000B5 0C 08 04 00 0D	lineDown  BYTE 12, 8, 4, 0,   13, 9, 5, 1,   14,10, 6, 2,   15,11, 7, 3
+	   09 05 01 0E 0A
+	   06 02 0F 0B 07
+	   03
+				
+				; 用方向代碼查出對應的索引表位址
+ 000000C5 00000085 R		dirTable  DWORD OFFSET lineLeft, OFFSET lineRight, OFFSET lineUp, OFFSET lineDown
+	   00000095 R
+	   000000A5 R
+	   000000B5 R
+				
+				; ---------- SlideLine 用的暫存 ----------
+ 000000D5  00000004 [		outBuf    DWORD BOARD_SIZE DUP(0)       ; 處理後的一條線（pos 0 = 靠牆那格）
+	    00000000
+	   ]
+ 000000E5  00000004 [		outMerged BYTE  BOARD_SIZE DUP(0)       ; 這一格這回合是否已經合併過
+	    00
+	   ]
+				
+				; ---------- 移動紀錄（之後動畫照這份播放） ----------
+				; 只記錄「有移動」的方塊，沒動的方塊不記錄
+ 000000E9  00000010 [		moveFrom  BYTE  MAX_MOVES DUP(0)        ; 起點棋盤索引
+	    00
+	   ]
+ 000000F9  00000010 [		moveTo    BYTE  MAX_MOVES DUP(0)        ; 終點棋盤索引
+	    00
+	   ]
+ 00000109  00000010 [		moveVal   DWORD MAX_MOVES DUP(0)        ; 移動的方塊原本的數值
+	    00000000
+	   ]
+ 00000149  00000010 [		moveMerge BYTE  MAX_MOVES DUP(0)        ; 1 = 移到終點後與那格合併
+	    00
+	   ]
+ 00000159 00000000		moveCount DWORD 0                       ; 這回合記錄了幾筆
+				
+				; ************************************************************
+				; 暫時測試用，之後刪除：測試盤面與訊息（英文避免主控台中文亂碼）
+				;
+				; 測試盤面（每一列是一個測試情境，往左移動時）：
+				;   2 2 2 2  ->  4 4 0 0   （同一回合一格只能合併一次）
+				;   2 2 4 0  ->  4 4 0 0   （合併出的 4 不會再跟 4 合併）
+				;   4 0 0 4  ->  8 0 0 0   （中間有空格也能合併）
+				;   2 4 2 4  ->  2 4 2 4   （不能動）
+ 0000015D 00000002		testBoard   DWORD 2,2,2,2,  2,2,4,0,  4,0,0,4,  2,4,2,4
+	   00000002
+	   00000002
+	   00000002
+	   00000002
+	   00000002
+	   00000004
+	   00000000
+	   00000004
+	   00000000
+	   00000000
+	   00000004
+	   00000002
+	   00000004
+	   00000002
+	   00000004
+ 0000019D 00000002		noMoveBoard DWORD 2,4,0,0,  0,0,0,0,  0,0,0,0,  0,0,0,0
+	   00000004
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+	   00000000
+				
+ 000001DD 3D 3D 3D 20 54	tLeft    BYTE "=== Test 1: LEFT ===", 0
+	   65 73 74 20 31
+	   3A 20 4C 45 46
+	   54 20 3D 3D 3D
+	   00
+ 000001F2 3D 3D 3D 20 54	tRight   BYTE "=== Test 2: RIGHT ===", 0
+	   65 73 74 20 32
+	   3A 20 52 49 47
+	   48 54 20 3D 3D
+	   3D 00
+ 00000208 3D 3D 3D 20 54	tUp      BYTE "=== Test 3: UP ===", 0
+	   65 73 74 20 33
+	   3A 20 55 50 20
+	   3D 3D 3D 00
+ 0000021B 3D 3D 3D 20 54	tDown    BYTE "=== Test 4: DOWN ===", 0
+	   65 73 74 20 34
+	   3A 20 44 4F 57
+	   4E 20 3D 3D 3D
+	   00
+ 00000230 3D 3D 3D 20 54	tNoMove  BYTE "=== Test 5: LEFT, nothing can move ===", 0
+	   65 73 74 20 35
+	   3A 20 4C 45 46
+	   54 2C 20 6E 6F
+	   74 68 69 6E 67
+	   20 63 61 6E 20
+	   6D 6F 76 65 20
+	   3D 3D 3D 00
+ 00000257 53 63 6F 72 65	msgScore BYTE "Score: ", 0
+	   3A 20 00
+ 0000025F 20 20 20 4D 6F	msgMoved BYTE "   Moved: ", 0
+	   76 65 64 3A 20
+	   00
+ 0000026A 20 20 20 4D 6F	msgCount BYTE "   Moves recorded: ", 0
+	   76 65 73 20 72
+	   65 63 6F 72 64
+	   65 64 3A 20 00
+ 0000027E 4D 6F 76 65 20	msgMoves BYTE "Move records (from -> to, value):", 0
+	   72 65 63 6F 72
+	   64 73 20 28 66
+	   72 6F 6D 20 2D
+	   3E 20 74 6F 2C
+	   20 76 61 6C 75
+	   65 29 3A 00
+ 000002A0 20 2D 3E 20 00	msgArrow BYTE " -> ", 0
+ 000002A5 20 20 20 76 61	msgValue BYTE "   value ", 0
+	   6C 75 65 20 00
+ 000002AF 20 20 20 28 6D	msgMerge BYTE "   (merge)", 0
+	   65 72 67 65 29
+	   00
+ 000002BA 3D 3D 3D 20 54	msgPlay  BYTE "=== Test 6: play with arrow keys ===", 0
+	   65 73 74 20 36
+	   3A 20 70 6C 61
+	   79 20 77 69 74
+	   68 20 61 72 72
+	   6F 77 20 6B 65
+	   79 73 20 3D 3D
+	   3D 00
+ 000002DF 50 72 65 73 73	msgInputPrompt BYTE "Press Arrow keys, R (restart), or Q (quit):", 0
+	   20 41 72 72 6F
+	   77 20 6B 65 79
+	   73 2C 20 52 20
+	   28 72 65 73 74
+	   61 72 74 29 2C
+	   20 6F 72 20 51
+	   20 28 71 75 69
+	   74 29 3A 00
+ 0000030B 47 41 4D 45 20	msgGameOver BYTE "GAME OVER! There are no more moves!", 0
+	   4F 56 45 52 21
+	   20 54 68 65 72
+	   65 20 61 72 65
+	   20 6E 6F 20 6D
+	   6F 72 65 20 6D
+	   6F 76 65 73 21
+	   00
+ 0000032F 43 4F 4E 47 52	msgWin   BYTE "CONGRATULATIONS! You reached 2048!", 0
+	   41 54 55 4C 41
+	   54 49 4F 4E 53
+	   21 20 59 6F 75
+	   20 72 65 61 63
+	   68 65 64 20 32
+	   30 34 38 21 00
+				; ************************************************************
+				
+ 00000000			.code
+ 00000000			main PROC
+ 00000000  E8 00000000 E	    call Randomize                      ; 亂數種子，整個程式只需要呼叫一次
+				
+				; ************************************************************
+				; 暫時測試用，之後刪除：main 裡的測試程式（之後換成遊戲迴圈）
+				    ; ===== 測試 1~5：固定盤面測試四個方向 =====
+				    INVOKE RunTest, OFFSET tLeft, OFFSET testBoard, DIR_LEFT
+				    INVOKE PrintMoves
+				    INVOKE RunTest, OFFSET tRight, OFFSET testBoard, DIR_RIGHT
+				    INVOKE RunTest, OFFSET tUp, OFFSET testBoard, DIR_UP
+				    INVOKE RunTest, OFFSET tDown, OFFSET testBoard, DIR_DOWN
+				    INVOKE RunTest, OFFSET tNoMove, OFFSET noMoveBoard, DIR_LEFT
+ 0000005F  E8 00000000 E	    call Crlf
+ 00000064  E8 00000000 E	    call WaitMsg                        ; 看完結果按任意鍵進入測試 6
+				
+				    ; ===== 測試 6：用方向鍵實際玩（簡易版遊戲迴圈） =====
+				    INVOKE ClearBoard
+				    INVOKE RandomSetCell
+				    INVOKE RandomSetCell
+ 00000078			PlayLoop:
+ 00000078  E8 0000054B		    call ENDGAME
+ 0000007D  83 F8 00		    cmp eax, 0
+ 00000080  74 68		    je PlayEnd
+ 00000082  E8 00000000 E	    call Clrscr
+ 00000087  BA 000002BA R	    mov  edx, OFFSET msgPlay
+ 0000008C  E8 00000000 E	    call WriteString
+ 00000091  E8 00000000 E	    call Crlf
+ 00000096  BA 000002DF R	    mov  edx, OFFSET msgInputPrompt
+ 0000009B  E8 00000000 E	    call WriteString
+ 000000A0  E8 00000000 E	    call Crlf
+ 000000A5  E8 00000000 E	    call Crlf
+				    INVOKE DebugPrintBoard
+				    INVOKE PrintStatus
+				
+				    INVOKE GetInput
+ 000000B9  83 F8 05		    cmp  eax, KEY_QUIT
+ 000000BC  74 2C		    je   PlayEnd
+ 000000BE  83 F8 04		    cmp  eax, KEY_RESTART
+ 000000C1  75 11		    jne  PlayMove
+				    INVOKE ClearBoard                   ; R：重新開始
+				    INVOKE RandomSetCell
+				    INVOKE RandomSetCell
+ 000000D2  EB A4		    jmp  PlayLoop
+ 000000D4			PlayMove:
+				    INVOKE MoveTiles, eax               ; 方向鍵：移動
+ 000000DA  80 3D 00000084 R	    cmp  moved, 0
+	   00
+ 000000E1  74 95		    je   PlayLoop                       ; 沒有方塊移動就不產生新方塊
+				    INVOKE RandomSetCell
+ 000000E8  EB 8E		    jmp  PlayLoop
+ 000000EA			PlayEnd:
+				    
+				; ************************************************************
+				
+				    exit
+ 000000F1			main ENDP
+				
+				; ------------------------------------------------------------
+				; ClearBoard
+				; 清空棋盤，分數、moved、移動紀錄歸零
+				; ------------------------------------------------------------
+ 000000F1			ClearBoard PROC USES ecx edi
+ 000000F3  BF 00000000		    mov  edi, 0
+ 000000F8  B9 00000010		    mov  ecx, CELL_COUNT
+ 000000FD			CB_Loop:
+ 000000FD  C7 04 BD		    mov  board[edi*4], 0
+	   00000000 R
+	   00000000
+ 00000108  47			    inc  edi
+ 00000109  E2 F2		    loop CB_Loop
+				
+ 0000010B  C7 05 00000080 R	    mov  score, 0
+	   00000000
+ 00000115  C6 05 00000084 R	    mov  moved, 0
+	   00
+ 0000011C  C7 05 00000159 R	    mov  moveCount, 0
+	   00000000
+				    ret
+ 00000129			ClearBoard ENDP
+				
+				; ------------------------------------------------------------
+				; GetCell
+				; 輸入：idx = 棋盤索引 (0..15)
+				; 回傳：EAX = 該格數值
+				; ------------------------------------------------------------
+ 00000129			GetCell PROC USES esi, idx:DWORD
+ 0000012D  8B 75 08		    mov  esi, idx
+ 00000130  8B 04 B5		    mov  eax, board[esi*4]
+	   00000000 R
+				    ret
+ 0000013C			GetCell ENDP
+				
+				; ------------------------------------------------------------
+				; SetCell
+				; 輸入：idx = 棋盤索引 (0..15)，val = 要放的數值
+				; ------------------------------------------------------------
+ 0000013C			SetCell PROC USES eax esi, idx:DWORD, val:DWORD
+ 00000141  8B 75 08		    mov  esi, idx
+ 00000144  8B 45 0C		    mov  eax, val
+ 00000147  89 04 B5		    mov  board[esi*4], eax
+	   00000000 R
+				    ret
+ 00000154			SetCell ENDP
+				
+				; ------------------------------------------------------------
+				; RCToIndex
+				; 輸入：row = 列 (0..3)，col = 行 (0..3)
+				; 回傳：EAX = row * 4 + col
+				; ------------------------------------------------------------
+ 00000154			RCToIndex PROC, row:DWORD, col:DWORD
+ 00000157  8B 45 08		    mov  eax, row
+ 0000015A  C1 E0 02		    shl  eax, 2                         ; row * 4
+ 0000015D  03 45 0C		    add  eax, col
+				    ret
+ 00000164			RCToIndex ENDP
+				
+				; ------------------------------------------------------------
+				; CountEmpty
+				; 回傳：EAX = 空格數量（之後 SpawnTile、CanMove 會用到）
+				; ------------------------------------------------------------
+ 00000164			CountEmpty PROC USES ecx esi
+ 00000166  B8 00000000		    mov  eax, 0
+ 0000016B  BE 00000000		    mov  esi, 0
+ 00000170  B9 00000010		    mov  ecx, CELL_COUNT
+ 00000175			CE_Loop:
+ 00000175  83 3C B5		    cmp  board[esi*4], 0
+	   00000000 R 00
+ 0000017D  75 01		    jne  CE_Next
+ 0000017F  40			    inc  eax
+ 00000180			CE_Next:
+ 00000180  46			    inc  esi
+ 00000181  E2 F2		    loop CE_Loop
+				    ret
+ 00000186			CountEmpty ENDP
+				
+				; ------------------------------------------------------------
+				; GetLineIndex
+				; 輸入：dir    = 方向代碼 (DIR_LEFT..DIR_DOWN)
+				;       lineNo = 第幾條線 (0..3)
+				;       pos    = 線上第幾格 (0..3)，0 = 方塊要擠過去的那一側
+				; 回傳：EAX = 對應的棋盤索引
+				; ------------------------------------------------------------
+ 00000186			GetLineIndex PROC USES ebx esi, dir:DWORD, lineNo:DWORD, pos:DWORD
+ 0000018B  8B 75 08		    mov  esi, dir
+ 0000018E  8B 1C B5		    mov  ebx, dirTable[esi*4]           ; EBX = 該方向索引表的位址
+	   000000C5 R
+ 00000195  8B 45 0C		    mov  eax, lineNo
+ 00000198  C1 E0 02		    shl  eax, 2                         ; lineNo * 4
+ 0000019B  03 45 10		    add  eax, pos
+ 0000019E  0F B6 04 03		    movzx eax, BYTE PTR [ebx+eax]       ; 讀出索引（BYTE 擴充成 DWORD）
+				    ret
+ 000001A8			GetLineIndex ENDP
+				
+				; ------------------------------------------------------------
+				; RandomSetCell
+				; 隨便選一個空格，放 2 或 4（2 的機率 90%，4 的機率 10%，同原版 2048）
+				; ------------------------------------------------------------
+ 000001A8			RandomSetCell PROC USES ebx ecx edx esi edi
+				    INVOKE CountEmpty
+ 000001B2  83 F8 00		    cmp eax, 0
+ 000001B5  74 5A		    je  RS_Exit                         ; 沒空格就離開
+				
+ 000001B7  8B D8		    mov ebx, eax                        ; 保存空格數量
+ 000001B9  C1 E0 02		    shl eax, 2                          ; 每個索引佔 DWORD，計算所需位元組
+ 000001BC  2B E0		    sub esp, eax                        ; 執行時配置空格索引陣列
+ 000001BE  8B FC		    mov edi, esp                        ; EDI 指向陣列起點
+				
+ 000001C0  BE 00000000		    mov esi, 0                          ; 棋盤索引
+ 000001C5  BA 00000000		    mov edx, 0                          ; 陣列元素數量
+ 000001CA  B9 00000010		    mov ecx, CELL_COUNT
+ 000001CF			GetEmptyCells:
+ 000001CF  83 3C B5		    cmp board[esi*4], 0
+	   00000000 R 00
+ 000001D7  75 04		    jne RS_NextCell
+ 000001D9  89 34 97		    mov DWORD PTR [edi+edx*4], esi      ; 記錄空格的棋盤索引
+ 000001DC  42			    inc edx
+ 000001DD			RS_NextCell:
+ 000001DD  46			    inc esi
+ 000001DE  E2 EF		    loop GetEmptyCells
+				
+				    ; 隨機選一個空格
+ 000001E0  8B C3		    mov eax, ebx
+ 000001E2  E8 00000000 E	    call RandomRange
+ 000001E7  8B 34 87		    mov esi, DWORD PTR [edi+eax*4]      ; 取出棋盤索引
+				
+				    ; 決定放 2 還是 4：RandomRange(10) 得到 0~9，只有 0 放 4
+ 000001EA  B8 0000000A		    mov eax, 10
+ 000001EF  E8 00000000 E	    call RandomRange
+ 000001F4  83 F8 00		    cmp eax, 0
+ 000001F7  74 07		    je  RS_Four
+ 000001F9  B8 00000002		    mov eax, 2
+ 000001FE  EB 05		    jmp RS_Set
+ 00000200			RS_Four:
+ 00000200  B8 00000004		    mov eax, 4
+ 00000205			RS_Set:
+				    INVOKE SetCell, esi, eax
+				
+ 0000020C  C1 E3 02		    shl ebx, 2                          ; 還原執行時配置的 stack 空間
+ 0000020F  03 E3		    add esp, ebx
+ 00000211			RS_Exit:
+				    ret
+ 00000217			RandomSetCell ENDP
+				
+				; ------------------------------------------------------------
+				; GetInput
+				; 等待玩家按下有效按鍵（方向鍵、R、Q），其他鍵忽略並繼續等待
+				; 回傳：EAX = DIR_LEFT (0) / DIR_RIGHT (1) / DIR_UP (2) / DIR_DOWN (3)
+				;           / KEY_RESTART (4) / KEY_QUIT (5)
+				; 說明：使用 Irvine32 的 ReadKey（非阻塞），透過 DX 判斷 VirtualKeys.inc
+				;       的方向鍵虛擬鍵碼（VK_LEFT/VK_RIGHT/VK_UP/VK_DOWN），
+				;       透過 AL 判斷 R/r 與 Q/q
+				; ------------------------------------------------------------
+ 00000217			GetInput PROC USES ebx edx
+ 00000219			GI_WaitKey:
+ 00000219  B8 0000000A		    mov  eax, 10                        ; 短暫休眠避免空轉吃滿 CPU
+ 0000021E  E8 00000000 E	    call Delay
+ 00000223  E8 00000000 E	    call ReadKey                        ; 有按鍵時 ZF=0, DX=虛擬鍵碼, AL=ASCII
+ 00000228  74 EF		    jz   GI_WaitKey                     ; 沒有按鍵就繼續等
+				
+				    ; 判斷方向鍵（VirtualKeys.inc 已由 Irvine32.inc 引入）
+ 0000022A  66| 83 FA 25		    cmp  dx, VK_LEFT
+ 0000022E  74 24		    je   GI_Left
+ 00000230  66| 83 FA 27		    cmp  dx, VK_RIGHT
+ 00000234  74 26		    je   GI_Right
+ 00000236  66| 83 FA 26		    cmp  dx, VK_UP
+ 0000023A  74 28		    je   GI_Up
+ 0000023C  66| 83 FA 28		    cmp  dx, VK_DOWN
+ 00000240  74 2A		    je   GI_Down
+				
+				    ; 判斷 R / Q（不分大小寫）
+ 00000242  3C 72		    cmp  al, 'r'
+ 00000244  74 2E		    je   GI_Restart
+ 00000246  3C 52		    cmp  al, 'R'
+ 00000248  74 2A		    je   GI_Restart
+ 0000024A  3C 71		    cmp  al, 'q'
+ 0000024C  74 2E		    je   GI_Quit
+ 0000024E  3C 51		    cmp  al, 'Q'
+ 00000250  74 2A		    je   GI_Quit
+				
+ 00000252  EB C5		    jmp  GI_WaitKey                     ; 其他鍵忽略，繼續等待
+				
+ 00000254			GI_Left:
+ 00000254  B8 00000000		    mov  eax, DIR_LEFT
+				    ret
+ 0000025C			GI_Right:
+ 0000025C  B8 00000001		    mov  eax, DIR_RIGHT
+				    ret
+ 00000264			GI_Up:
+ 00000264  B8 00000002		    mov  eax, DIR_UP
+				    ret
+ 0000026C			GI_Down:
+ 0000026C  B8 00000003		    mov  eax, DIR_DOWN
+				    ret
+ 00000274			GI_Restart:
+ 00000274  B8 00000004		    mov  eax, KEY_RESTART
+				    ret
+ 0000027C			GI_Quit:
+ 0000027C  B8 00000005		    mov  eax, KEY_QUIT
+				    ret
+ 00000284			GetInput ENDP
+				
+				; ------------------------------------------------------------
+				; MoveTiles
+				; 輸入：dir = 方向代碼
+				; 結果：board 更新、score 增加、moved 設定、移動紀錄寫入
+				; ------------------------------------------------------------
+ 00000284			MoveTiles PROC USES eax ecx esi, dir:DWORD
+				    ; ===== 備份移動前的棋盤（動畫要從舊盤面開始畫） =====
+ 0000028A  BE 00000000		    mov  esi, 0
+ 0000028F  B9 00000010		    mov  ecx, CELL_COUNT
+ 00000294			MT_Copy:
+ 00000294  8B 04 B5		    mov  eax, board[esi*4]
+	   00000000 R
+ 0000029B  89 04 B5		    mov  oldBoard[esi*4], eax
+	   00000040 R
+ 000002A2  46			    inc  esi
+ 000002A3  E2 EF		    loop MT_Copy
+				
+ 000002A5  C6 05 00000084 R	    mov  moved, 0
+	   00
+ 000002AC  C7 05 00000159 R	    mov  moveCount, 0
+	   00000000
+				
+				    ; ===== 4 條線各處理一次 =====
+ 000002B6  B9 00000000		    mov  ecx, 0
+ 000002BB			MT_Line:
+				    INVOKE SlideLine, dir, ecx
+ 000002C4  41			    inc  ecx
+ 000002C5  83 F9 04		    cmp  ecx, BOARD_SIZE
+ 000002C8  72 F1		    jb   MT_Line
+				    ret
+ 000002D1			MoveTiles ENDP
+				
+				; ------------------------------------------------------------
+				; SlideLine
+				; 處理一條 4 格的線：方塊往 pos 0 那側擠，相同數字合併
+				; 輸入：dir = 方向代碼，lineNo = 第幾條線 (0..3)
+				;
+				; 做法：一次掃描
+				;   target = 下一個方塊要放的位置
+				;   依序看 src = 0..3 的每一格：
+				;     空格 -> 跳過
+				;     跟 target-1 那格相同，且那格這回合還沒合併過 -> 合併
+				;     否則 -> 放到 target，target + 1
+				;
+				; 暫存器用途：
+				;   ESI = src（目前看的格子，線上位置）
+				;   EDI = target（下一個要放的位置）
+				;   EBX = src 對應的棋盤索引
+				;   EDX = 目前方塊的數值
+				; ------------------------------------------------------------
+ 000002D1			SlideLine PROC USES eax ebx ecx edx esi edi, dir:DWORD, lineNo:DWORD
+				    ; ===== 清空暫存 =====
+ 000002DA  B9 00000000		    mov  ecx, 0
+ 000002DF			SL_Clear:
+ 000002DF  C7 04 8D		    mov  outBuf[ecx*4], 0
+	   000000D5 R
+	   00000000
+ 000002EA  C6 81 000000E5 R	    mov  outMerged[ecx], 0
+	   00
+ 000002F1  41			    inc  ecx
+ 000002F2  83 F9 04		    cmp  ecx, BOARD_SIZE
+ 000002F5  72 E8		    jb   SL_Clear
+				
+ 000002F7  BF 00000000		    mov  edi, 0                         ; target = 0
+ 000002FC  BE 00000000		    mov  esi, 0                         ; src = 0
+ 00000301			SL_Loop:
+				    INVOKE GetLineIndex, dir, lineNo, esi
+ 0000030D  8B D8		    mov  ebx, eax                       ; EBX = src 的棋盤索引
+ 0000030F  8B 14 9D		    mov  edx, board[ebx*4]              ; EDX = 數值
+	   00000000 R
+ 00000316  83 FA 00		    cmp  edx, 0
+ 00000319  74 7A		    je   SL_Next                        ; 空格，跳過
+				
+				    ; ===== 能不能跟前一個放好的方塊合併？ =====
+ 0000031B  83 FF 00		    cmp  edi, 0
+ 0000031E  74 4C		    je   SL_Place                       ; 前面還沒有方塊
+ 00000320  39 14 BD		    cmp  outBuf[edi*4-4], edx
+	   000000D1 R
+ 00000327  75 43		    jne  SL_Place                       ; 數字不同
+ 00000329  80 BF 000000E4 R	    cmp  outMerged[edi-1], 0
+	   00
+ 00000330  75 3A		    jne  SL_Place                       ; 那格這回合已經合併過
+				
+				    ; ===== 合併 =====
+ 00000332  D1 24 BD		    shl  outBuf[edi*4-4], 1             ; 數值 x2
+	   000000D1 R
+ 00000339  C6 87 000000E4 R	    mov  outMerged[edi-1], 1
+	   01
+ 00000340  8B C2		    mov  eax, edx
+ 00000342  D1 E0		    shl  eax, 1
+ 00000344  01 05 00000080 R	    add  score, eax                     ; 分數加上合併後的數值
+				
+ 0000034A  8D 4F FF		    lea  ecx, [edi-1]                   ; 終點 = target - 1
+				    INVOKE GetLineIndex, dir, lineNo, ecx
+				    INVOKE AddMove, ebx, eax, edx, 1
+ 00000363  C6 05 00000084 R	    mov  moved, 1
+	   01
+ 0000036A  EB 29		    jmp  SL_Next
+				
+				    ; ===== 放到 target =====
+ 0000036C			SL_Place:
+ 0000036C  89 14 BD		    mov  outBuf[edi*4], edx
+	   000000D5 R
+ 00000373  3B F7		    cmp  esi, edi
+ 00000375  74 1D		    je   SL_Stay                        ; 原地沒動，不記錄
+				    INVOKE GetLineIndex, dir, lineNo, edi
+				    INVOKE AddMove, ebx, eax, edx, 0
+ 0000038D  C6 05 00000084 R	    mov  moved, 1
+	   01
+ 00000394			SL_Stay:
+ 00000394  47			    inc  edi
+				
+ 00000395			SL_Next:
+ 00000395  46			    inc  esi
+ 00000396  83 FE 04		    cmp  esi, BOARD_SIZE
+ 00000399  0F 82 FFFFFF62	    jb   SL_Loop
+				
+				    ; ===== 把結果寫回棋盤 =====
+ 0000039F  BE 00000000		    mov  esi, 0
+ 000003A4			SL_Write:
+				    INVOKE GetLineIndex, dir, lineNo, esi
+ 000003B0  8B 14 B5		    mov  edx, outBuf[esi*4]
+	   000000D5 R
+ 000003B7  89 14 85		    mov  board[eax*4], edx
+	   00000000 R
+ 000003BE  46			    inc  esi
+ 000003BF  83 FE 04		    cmp  esi, BOARD_SIZE
+ 000003C2  72 E0		    jb   SL_Write
+				    ret
+ 000003CE			SlideLine ENDP
+				
+				; ------------------------------------------------------------
+				; GetCanMove
+				; 回傳：EAX = 1 表示能動，0表示不能動
+				; 有水平／垂直相鄰的相同數字即可移動
+				; ------------------------------------------------------------
+ 000003CE			GetCanMove PROC USES ebx esi
+ 000003D0  BE 00000000		    mov  esi, 0
+ 000003D5			GCM_Loop:
+ 000003D5  8B 04 B5		    mov  eax, board[esi*4]
+	   00000000 R
+				    ; 檢查右側相鄰格（不可跨列）
+ 000003DC  8B DE		    mov  ebx, esi
+ 000003DE  83 E3 03		    and  ebx, BOARD_SIZE-1
+ 000003E1  83 FB 03		    cmp  ebx, BOARD_SIZE-1
+ 000003E4  74 0C		    je   GCM_CheckDown
+ 000003E6  8B DE		    mov  ebx, esi
+ 000003E8  43			    inc  ebx
+ 000003E9  3B 04 9D		    cmp  eax, board[ebx*4]
+	   00000000 R
+ 000003F0  74 21		    je   GCM_Yes
+				
+ 000003F2			GCM_CheckDown:
+				    ; 檢查下方相鄰格（不可超出棋盤）
+ 000003F2  83 FE 0C		    cmp  esi, CELL_COUNT-BOARD_SIZE
+ 000003F5  73 0E		    jae  GCM_Next
+ 000003F7  8B DE		    mov  ebx, esi
+ 000003F9  83 C3 04		    add  ebx, BOARD_SIZE
+ 000003FC  3B 04 9D		    cmp  eax, board[ebx*4]
+	   00000000 R
+ 00000403  74 0E		    je   GCM_Yes
+				
+ 00000405			GCM_Next:
+ 00000405  46			    inc  esi
+ 00000406  83 FE 10		    cmp  esi, CELL_COUNT
+ 00000409  72 CA		    jb   GCM_Loop
+				
+ 0000040B  B8 00000000		    mov  eax, 0
+				    ret
+ 00000413			GCM_Yes:
+ 00000413  B8 00000001		    mov  eax, 1
+				    ret
+ 0000041B			GetCanMove ENDP
+				
+				; ------------------------------------------------------------
+				; AddMove
+				; 新增一筆移動紀錄
+				; 輸入：fromIdx、toIdx = 棋盤索引，val = 方塊數值，isMerge = 1 表示合併
+				; ------------------------------------------------------------
+ 0000041B			AddMove PROC USES eax ebx, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
+ 00000420  8B 1D 00000159 R	    mov  ebx, moveCount
+ 00000426  83 FB 10		    cmp  ebx, MAX_MOVES
+ 00000429  73 2B		    jae  AM_Done                        ; 保險：超過上限就不記
+				
+ 0000042B  8B 45 08		    mov  eax, fromIdx
+ 0000042E  88 83 000000E9 R	    mov  moveFrom[ebx], al
+ 00000434  8B 45 0C		    mov  eax, toIdx
+ 00000437  88 83 000000F9 R	    mov  moveTo[ebx], al
+ 0000043D  8B 45 10		    mov  eax, val
+ 00000440  89 04 9D		    mov  moveVal[ebx*4], eax
+	   00000109 R
+ 00000447  8B 45 14		    mov  eax, isMerge
+ 0000044A  88 83 00000149 R	    mov  moveMerge[ebx], al
+ 00000450  FF 05 00000159 R	    inc  moveCount
+ 00000456			AM_Done:
+				    ret
+ 0000045C			AddMove ENDP
+				
+				; ************************************************************
+				; 暫時測試用，之後刪除：以下全部是測試用程序
+				; ************************************************************
+				
+				; ------------------------------------------------------------
+				; DebugPrintBoard：用數字印出 4x4 棋盤（之後被 DrawBoard 取代）
+				; ------------------------------------------------------------
+ 0000045C			DebugPrintBoard PROC USES eax ecx esi
+ 0000045F  BE 00000000		    mov  esi, 0
+ 00000464  B9 00000004		    mov  ecx, BOARD_SIZE                ; 外層：4 列
+ 00000469			DP_Row:
+ 00000469  51			    push ecx
+ 0000046A  B9 00000004		    mov  ecx, BOARD_SIZE                ; 內層：4 行
+ 0000046F			DP_Col:
+ 0000046F  8B 04 B5		    mov  eax, board[esi*4]
+	   00000000 R
+ 00000476  E8 00000000 E	    call WriteDec
+ 0000047B  B0 09		    mov  al, 9                          ; Tab 對齊
+ 0000047D  E8 00000000 E	    call WriteChar
+ 00000482  46			    inc  esi
+ 00000483  E2 EA		    loop DP_Col
+ 00000485  E8 00000000 E	    call Crlf
+ 0000048A  59			    pop  ecx
+ 0000048B  E2 DC		    loop DP_Row
+				    ret
+ 00000491			DebugPrintBoard ENDP
+				
+				; ------------------------------------------------------------
+				; LoadBoard：把指定的 16 格資料複製進 board，分數歸零
+				; 輸入：srcPtr = 測試盤面的位址
+				; ------------------------------------------------------------
+ 00000491			LoadBoard PROC USES eax ecx esi edi, srcPtr:DWORD
+ 00000498  8B 75 08		    mov  esi, srcPtr
+ 0000049B  BF 00000000		    mov  edi, 0
+ 000004A0  B9 00000010		    mov  ecx, CELL_COUNT
+ 000004A5			LB_Loop:
+ 000004A5  8B 04 BE		    mov  eax, [esi+edi*4]
+ 000004A8  89 04 BD		    mov  board[edi*4], eax
+	   00000000 R
+ 000004AF  47			    inc  edi
+ 000004B0  E2 F3		    loop LB_Loop
+				
+ 000004B2  C7 05 00000080 R	    mov  score, 0
+	   00000000
+ 000004BC  C6 05 00000084 R	    mov  moved, 0
+	   00
+ 000004C3  C7 05 00000159 R	    mov  moveCount, 0
+	   00000000
+				    ret
+ 000004D5			LoadBoard ENDP
+				
+				; ------------------------------------------------------------
+				; RunTest：載入盤面 -> 往指定方向移動 -> 印出結果
+				; ------------------------------------------------------------
+ 000004D5			RunTest PROC USES edx, msgPtr:DWORD, boardPtr:DWORD, dir:DWORD
+ 000004D9  E8 00000000 E	    call Crlf
+ 000004DE  8B 55 08		    mov  edx, msgPtr
+ 000004E1  E8 00000000 E	    call WriteString
+ 000004E6  E8 00000000 E	    call Crlf
+				    INVOKE LoadBoard, boardPtr
+				    INVOKE MoveTiles, dir
+				    INVOKE DebugPrintBoard
+				    INVOKE PrintStatus
+				    ret
+ 0000050A			RunTest ENDP
+				
+				; ------------------------------------------------------------
+				; PrintStatus：印出分數、moved、移動紀錄筆數
+				; ------------------------------------------------------------
+ 0000050A			PrintStatus PROC USES eax edx
+ 0000050C  BA 00000257 R	    mov  edx, OFFSET msgScore
+ 00000511  E8 00000000 E	    call WriteString
+ 00000516  A1 00000080 R	    mov  eax, score
+ 0000051B  E8 00000000 E	    call WriteDec
+				
+ 00000520  BA 0000025F R	    mov  edx, OFFSET msgMoved
+ 00000525  E8 00000000 E	    call WriteString
+ 0000052A  0F B6 05		    movzx eax, moved
+	   00000084 R
+ 00000531  E8 00000000 E	    call WriteDec
+				
+ 00000536  BA 0000026A R	    mov  edx, OFFSET msgCount
+ 0000053B  E8 00000000 E	    call WriteString
+ 00000540  A1 00000159 R	    mov  eax, moveCount
+ 00000545  E8 00000000 E	    call WriteDec
+ 0000054A  E8 00000000 E	    call Crlf
+				    ret
+ 00000552			PrintStatus ENDP
+				
+				; ------------------------------------------------------------
+				; PrintMoves：印出每一筆移動紀錄
+				; ------------------------------------------------------------
+ 00000552			PrintMoves PROC USES eax ecx edx
+ 00000555  BA 0000027E R	    mov  edx, OFFSET msgMoves
+ 0000055A  E8 00000000 E	    call WriteString
+ 0000055F  E8 00000000 E	    call Crlf
+				
+ 00000564  B9 00000000		    mov  ecx, 0
+ 00000569			PM_Loop:
+ 00000569  3B 0D 00000159 R	    cmp  ecx, moveCount
+ 0000056F  73 53		    jae  PM_Done
+				
+ 00000571  0F B6 81		    movzx eax, moveFrom[ecx]
+	   000000E9 R
+ 00000578  E8 00000000 E	    call WriteDec
+ 0000057D  BA 000002A0 R	    mov  edx, OFFSET msgArrow
+ 00000582  E8 00000000 E	    call WriteString
+ 00000587  0F B6 81		    movzx eax, moveTo[ecx]
+	   000000F9 R
+ 0000058E  E8 00000000 E	    call WriteDec
+ 00000593  BA 000002A5 R	    mov  edx, OFFSET msgValue
+ 00000598  E8 00000000 E	    call WriteString
+ 0000059D  8B 04 8D		    mov  eax, moveVal[ecx*4]
+	   00000109 R
+ 000005A4  E8 00000000 E	    call WriteDec
+				
+ 000005A9  80 B9 00000149 R	    cmp  moveMerge[ecx], 0
+	   00
+ 000005B0  74 0A		    je   PM_NoMerge
+ 000005B2  BA 000002AF R	    mov  edx, OFFSET msgMerge
+ 000005B7  E8 00000000 E	    call WriteString
+ 000005BC			PM_NoMerge:
+ 000005BC  E8 00000000 E	    call Crlf
+ 000005C1  41			    inc  ecx
+ 000005C2  EB A5		    jmp  PM_Loop
+ 000005C4			PM_Done:
+				    ret
+ 000005C8			PrintMoves ENDP
+				; ************************************************************
+				
+				; ------------------------------------------------------------
+				; ENDGAME : 檢查遊戲是否結束（沒有空格且不能移動）
+				; ------------------------------------------------------------
+ 000005C8			ENDGAME PROC USES ecx
+ 000005C9  B9 00000000		    mov ecx, 0
+				    INVOKE CountEmpty
+ 000005D3  83 F8 00		    cmp  eax, 0
+ 000005D6  75 2F		    jne  EG_NotEnd                       ; 還有空格，遊戲沒結束
+				
+				    ; 已經2048獲勝
+ 000005D8			Detect2048:
+ 000005D8  8B 04 8D		    mov eax, board[ecx*4]
+	   00000000 R
+ 000005DF  3D 00000800		    cmp eax, 2048
+ 000005E4  74 23		    je  EG_Win
+ 000005E6  41			    inc ecx
+ 000005E7  83 F9 10		    cmp ecx, CELL_COUNT
+ 000005EA  72 EC		    jb  Detect2048
+				
+				    ; 看能否移動
+				    INVOKE GetCanMove
+ 000005F1  83 F8 00		    cmp  eax, 0
+ 000005F4  75 11		    jne  EG_NotEnd                       ; 還能移動，遊戲沒結束
+ 000005F6  BA 0000030B R	    mov  edx, OFFSET msgGameOver
+ 000005FB  E8 00000000 E	    call WriteString
+ 00000600  E8 00000000 E	    call Crlf
+				    ret
+ 00000607			EG_NotEnd:
+				    ret
+ 00000609			EG_Win:
+ 00000609  BA 0000032F R	    mov  edx, OFFSET msgWin
+ 0000060E  E8 00000000 E	    call WriteString
+ 00000613  E8 00000000 E	    call Crlf
+				    ret
+ 0000061A			ENDGAME ENDP
+				END main
+Microsoft (R) Macro Assembler Version 14.52.37032.0	    12/13/26 10:20:26
+main.asm						     Symbols 2 - 1
+
+
+
+
+Structures and Unions:
+
+                N a m e                  Size
+                                         Offset      Type
+
+CONSOLE_CURSOR_INFO  . . . . . .	 00000008
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+  bVisible . . . . . . . . . . .	 00000004	 DWord
+CONSOLE_SCREEN_BUFFER_INFO . . .	 00000016
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+  dwCursorPosition . . . . . . .	 00000004	 DWord
+  wAttributes  . . . . . . . . .	 00000008	 Word
+  srWindow . . . . . . . . . . .	 0000000A	 QWord
+  dwMaximumWindowSize  . . . . .	 00000012	 DWord
+COORD  . . . . . . . . . . . . .	 00000004
+  X  . . . . . . . . . . . . . .	 00000000	 Word
+  Y  . . . . . . . . . . . . . .	 00000002	 Word
+FILETIME . . . . . . . . . . . .	 00000008
+  loDateTime . . . . . . . . . .	 00000000	 DWord
+  hiDateTime . . . . . . . . . .	 00000004	 DWord
+FOCUS_EVENT_RECORD . . . . . . .	 00000004
+  bSetFocus  . . . . . . . . . .	 00000000	 DWord
+FPU_ENVIRON  . . . . . . . . . .	 0000001C
+  controlWord  . . . . . . . . .	 00000000	 Word
+  statusWord . . . . . . . . . .	 00000004	 Word
+  tagWord  . . . . . . . . . . .	 00000008	 Word
+  instrPointerOffset . . . . . .	 0000000C	 DWord
+  instrPointerSelector . . . . .	 00000010	 DWord
+  operandPointerOffset . . . . .	 00000014	 DWord
+  operandPointerSelector . . . .	 00000018	 Word
+INPUT_RECORD . . . . . . . . . .	 00000014
+  EventType  . . . . . . . . . .	 00000000	 Word
+  Event  . . . . . . . . . . . .	 00000004	 XmmWord
+  bKeyDown . . . . . . . . . . .	 00000000	 DWord
+  wRepeatCount . . . . . . . . .	 00000004	 Word
+  wVirtualKeyCode  . . . . . . .	 00000006	 Word
+  wVirtualScanCode . . . . . . .	 00000008	 Word
+  uChar  . . . . . . . . . . . .	 0000000A	 Word
+  UnicodeChar  . . . . . . . . .	 00000000	 Word
+  AsciiChar  . . . . . . . . . .	 00000000	 Byte
+  dwControlKeyState  . . . . . .	 0000000C	 DWord
+  dwMousePosition  . . . . . . .	 00000000	 DWord
+  dwButtonState  . . . . . . . .	 00000004	 DWord
+  dwMouseControlKeyState . . . .	 00000008	 DWord
+  dwEventFlags . . . . . . . . .	 0000000C	 DWord
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+  dwCommandId  . . . . . . . . .	 00000000	 DWord
+  bSetFocus  . . . . . . . . . .	 00000000	 DWord
+KEY_EVENT_RECORD . . . . . . . .	 00000010
+  bKeyDown . . . . . . . . . . .	 00000000	 DWord
+  wRepeatCount . . . . . . . . .	 00000004	 Word
+  wVirtualKeyCode  . . . . . . .	 00000006	 Word
+  wVirtualScanCode . . . . . . .	 00000008	 Word
+  uChar  . . . . . . . . . . . .	 0000000A	 Word
+  UnicodeChar  . . . . . . . . .	 00000000	 Word
+  AsciiChar  . . . . . . . . . .	 00000000	 Byte
+  dwControlKeyState  . . . . . .	 0000000C	 DWord
+MENU_EVENT_RECORD  . . . . . . .	 00000004
+  dwCommandId  . . . . . . . . .	 00000000	 DWord
+MOUSE_EVENT_RECORD . . . . . . .	 00000010
+  dwMousePosition  . . . . . . .	 00000000	 DWord
+  dwButtonState  . . . . . . . .	 00000004	 DWord
+  dwMouseControlKeyState . . . .	 00000008	 DWord
+  dwEventFlags . . . . . . . . .	 0000000C	 DWord
+SMALL_RECT . . . . . . . . . . .	 00000008
+  Left . . . . . . . . . . . . .	 00000000	 Word
+  Top  . . . . . . . . . . . . .	 00000002	 Word
+  Right  . . . . . . . . . . . .	 00000004	 Word
+  Bottom . . . . . . . . . . . .	 00000006	 Word
+SYSTEMTIME . . . . . . . . . . .	 00000010
+  wYear  . . . . . . . . . . . .	 00000000	 Word
+  wMonth . . . . . . . . . . . .	 00000002	 Word
+  wDayOfWeek . . . . . . . . . .	 00000004	 Word
+  wDay . . . . . . . . . . . . .	 00000006	 Word
+  wHour  . . . . . . . . . . . .	 00000008	 Word
+  wMinute  . . . . . . . . . . .	 0000000A	 Word
+  wSecond  . . . . . . . . . . .	 0000000C	 Word
+  wMilliseconds  . . . . . . . .	 0000000E	 Word
+WINDOW_BUFFER_SIZE_RECORD  . . .	 00000004
+  dwSize . . . . . . . . . . . .	 00000000	 DWord
+
+
+Segments and Groups:
+
+                N a m e                 Size     Length   Align   Combine Class
+
+FLAT . . . . . . . . . . . . . .	GROUP
+STACK  . . . . . . . . . . . . .	32 Bit	 00001000 Para	  Stack	  'STACK'	 
+_DATA  . . . . . . . . . . . . .	32 Bit	 00000352 Para	  Public  'DATA'	
+_TEXT  . . . . . . . . . . . . .	32 Bit	 0000061A Para	  Public  'CODE'	
+
+
+Procedures, parameters, and locals:
+
+                N a m e                 Type     Value    Attr
+
+AddMove  . . . . . . . . . . . .	P Near	 0000041B _TEXT	Length= 00000041 Public STDCALL
+  fromIdx  . . . . . . . . . . .	DWord	 bp + 00000008
+  toIdx  . . . . . . . . . . . .	DWord	 bp + 0000000C
+  val  . . . . . . . . . . . . .	DWord	 bp + 00000010
+  isMerge  . . . . . . . . . . .	DWord	 bp + 00000014
+  AM_Done  . . . . . . . . . . .	L Near	 00000456 _TEXT	
+ClearBoard . . . . . . . . . . .	P Near	 000000F1 _TEXT	Length= 00000038 Public STDCALL
+  CB_Loop  . . . . . . . . . . .	L Near	 000000FD _TEXT	
+CloseFile  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+CloseHandle  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Clrscr . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+CountEmpty . . . . . . . . . . .	P Near	 00000164 _TEXT	Length= 00000022 Public STDCALL
+  CE_Loop  . . . . . . . . . . .	L Near	 00000175 _TEXT	
+  CE_Next  . . . . . . . . . . .	L Near	 00000180 _TEXT	
+CreateFileA  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+CreateOutputFile . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Crlf . . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+DebugPrintBoard  . . . . . . . .	P Near	 0000045C _TEXT	Length= 00000035 Public STDCALL
+  DP_Row . . . . . . . . . . . .	L Near	 00000469 _TEXT	
+  DP_Col . . . . . . . . . . . .	L Near	 0000046F _TEXT	
+Delay  . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+DumpMem  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+DumpRegs . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ENDGAME  . . . . . . . . . . . .	P Near	 000005C8 _TEXT	Length= 00000052 Public STDCALL
+  Detect2048 . . . . . . . . . .	L Near	 000005D8 _TEXT	
+  EG_NotEnd  . . . . . . . . . .	L Near	 00000607 _TEXT	
+  EG_Win . . . . . . . . . . . .	L Near	 00000609 _TEXT	
+ExitProcess  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FileTimeToDosDateTime  . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FileTimeToSystemTime . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FlushConsoleInputBuffer  . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+FormatMessageA . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetCanMove . . . . . . . . . . .	P Near	 000003CE _TEXT	Length= 0000004D Public STDCALL
+  GCM_Loop . . . . . . . . . . .	L Near	 000003D5 _TEXT	
+  GCM_CheckDown  . . . . . . . .	L Near	 000003F2 _TEXT	
+  GCM_Next . . . . . . . . . . .	L Near	 00000405 _TEXT	
+  GCM_Yes  . . . . . . . . . . .	L Near	 00000413 _TEXT	
+GetCell  . . . . . . . . . . . .	P Near	 00000129 _TEXT	Length= 00000013 Public STDCALL
+  idx  . . . . . . . . . . . . .	DWord	 bp + 00000008
+GetCommandLineA  . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetCommandTail . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleCP . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleCursorInfo . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleMode . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetConsoleScreenBufferInfo . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetDateTime  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetFileTime  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetInput . . . . . . . . . . . .	P Near	 00000217 _TEXT	Length= 0000006D Public STDCALL
+  GI_WaitKey . . . . . . . . . .	L Near	 00000219 _TEXT	
+  GI_Left  . . . . . . . . . . .	L Near	 00000254 _TEXT	
+  GI_Right . . . . . . . . . . .	L Near	 0000025C _TEXT	
+  GI_Up  . . . . . . . . . . . .	L Near	 00000264 _TEXT	
+  GI_Down  . . . . . . . . . . .	L Near	 0000026C _TEXT	
+  GI_Restart . . . . . . . . . .	L Near	 00000274 _TEXT	
+  GI_Quit  . . . . . . . . . . .	L Near	 0000027C _TEXT	
+GetKeyState  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetLastError . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetLineIndex . . . . . . . . . .	P Near	 00000186 _TEXT	Length= 00000022 Public STDCALL
+  dir  . . . . . . . . . . . . .	DWord	 bp + 00000008
+  lineNo . . . . . . . . . . . .	DWord	 bp + 0000000C
+  pos  . . . . . . . . . . . . .	DWord	 bp + 00000010
+GetLocalTime . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetMaxXY . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetMseconds  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetNumberOfConsoleInputEvents  .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetProcessHeap . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetStdHandle . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetSystemTime  . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetTextColor . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+GetTickCount . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Gotoxy . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapAlloc  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapCreate . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapDestroy  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapFree . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+HeapSize . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+IsDigit  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+LoadBoard  . . . . . . . . . . .	P Near	 00000491 _TEXT	Length= 00000044 Public STDCALL
+  srcPtr . . . . . . . . . . . .	DWord	 bp + 00000008
+  LB_Loop  . . . . . . . . . . .	L Near	 000004A5 _TEXT	
+LocalFree  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+MessageBoxA  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+MoveTiles  . . . . . . . . . . .	P Near	 00000284 _TEXT	Length= 0000004D Public STDCALL
+  dir  . . . . . . . . . . . . .	DWord	 bp + 00000008
+  MT_Copy  . . . . . . . . . . .	L Near	 00000294 _TEXT	
+  MT_Line  . . . . . . . . . . .	L Near	 000002BB _TEXT	
+MsgBoxAsk  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+MsgBox . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+OpenInputFile  . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ParseDecimal32 . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ParseInteger32 . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+PeekConsoleInputA  . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+PrintMoves . . . . . . . . . . .	P Near	 00000552 _TEXT	Length= 00000076 Public STDCALL
+  PM_Loop  . . . . . . . . . . .	L Near	 00000569 _TEXT	
+  PM_NoMerge . . . . . . . . . .	L Near	 000005BC _TEXT	
+  PM_Done  . . . . . . . . . . .	L Near	 000005C4 _TEXT	
+PrintStatus  . . . . . . . . . .	P Near	 0000050A _TEXT	Length= 00000048 Public STDCALL
+RCToIndex  . . . . . . . . . . .	P Near	 00000154 _TEXT	Length= 00000010 Public STDCALL
+  row  . . . . . . . . . . . . .	DWord	 bp + 00000008
+  col  . . . . . . . . . . . . .	DWord	 bp + 0000000C
+Random32 . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+RandomRange  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+RandomSetCell  . . . . . . . . .	P Near	 000001A8 _TEXT	Length= 0000006F Public STDCALL
+  GetEmptyCells  . . . . . . . .	L Near	 000001CF _TEXT	
+  RS_NextCell  . . . . . . . . .	L Near	 000001DD _TEXT	
+  RS_Four  . . . . . . . . . . .	L Near	 00000200 _TEXT	
+  RS_Set . . . . . . . . . . . .	L Near	 00000205 _TEXT	
+  RS_Exit  . . . . . . . . . . .	L Near	 00000211 _TEXT	
+Randomize  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadChar . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadConsoleA . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadConsoleInputA  . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadDec  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadFile . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadFloat  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadFromFile . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadHex  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadInt  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadKeyFlush . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadKey  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ReadString . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+RunTest  . . . . . . . . . . . .	P Near	 000004D5 _TEXT	Length= 00000035 Public STDCALL
+  msgPtr . . . . . . . . . . . .	DWord	 bp + 00000008
+  boardPtr . . . . . . . . . . .	DWord	 bp + 0000000C
+  dir  . . . . . . . . . . . . .	DWord	 bp + 00000010
+SetCell  . . . . . . . . . . . .	P Near	 0000013C _TEXT	Length= 00000018 Public STDCALL
+  idx  . . . . . . . . . . . . .	DWord	 bp + 00000008
+  val  . . . . . . . . . . . . .	DWord	 bp + 0000000C
+SetConsoleCursorInfo . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleCursorPosition . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleMode . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleScreenBufferSize . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleTextAttribute  . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleTitleA . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetConsoleWindowInfo . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetFilePointer . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetLocalTime . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SetTextColor . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+ShowFPUStack . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Sleep  . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SlideLine  . . . . . . . . . . .	P Near	 000002D1 _TEXT	Length= 000000FD Public STDCALL
+  dir  . . . . . . . . . . . . .	DWord	 bp + 00000008
+  lineNo . . . . . . . . . . . .	DWord	 bp + 0000000C
+  SL_Clear . . . . . . . . . . .	L Near	 000002DF _TEXT	
+  SL_Loop  . . . . . . . . . . .	L Near	 00000301 _TEXT	
+  SL_Place . . . . . . . . . . .	L Near	 0000036C _TEXT	
+  SL_Stay  . . . . . . . . . . .	L Near	 00000394 _TEXT	
+  SL_Next  . . . . . . . . . . .	L Near	 00000395 _TEXT	
+  SL_Write . . . . . . . . . . .	L Near	 000003A4 _TEXT	
+StrLength  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_compare  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_copy . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_length . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_trim . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+Str_ucase  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+SystemTimeToFileTime . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WaitMsg  . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteBinB  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteBin . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteChar  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteConsoleA  . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteConsoleOutputAttribute  . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteConsoleOutputCharacterA . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteDec . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteFile  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteFloat . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteHexB  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteHex . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteInt . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteStackFrameName  . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteStackFrame  . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteString  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteToFile  . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+WriteWindowsMsg  . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External STDCALL
+main . . . . . . . . . . . . . .	P Near	 00000000 _TEXT	Length= 000000F1 Public STDCALL
+  PlayLoop . . . . . . . . . . .	L Near	 00000078 _TEXT	
+  PlayMove . . . . . . . . . . .	L Near	 000000D4 _TEXT	
+  PlayEnd  . . . . . . . . . . .	L Near	 000000EA _TEXT	
+printf . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External C
+scanf  . . . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External C
+wsprintfA  . . . . . . . . . . .	P Near	 00000000 FLAT	Length= 00000000 External C
+
+
+Symbols:
+
+                N a m e                 Type     Value    Attr
+
+@CodeSize  . . . . . . . . . . .	Number	 00000000h   
+@DataSize  . . . . . . . . . . .	Number	 00000000h   
+@Interface . . . . . . . . . . .	Number	 00000003h   
+@Model . . . . . . . . . . . . .	Number	 00000007h   
+@code  . . . . . . . . . . . . .	Text   	 _TEXT
+@data  . . . . . . . . . . . . .	Text   	 FLAT
+@fardata?  . . . . . . . . . . .	Text   	 FLAT
+@fardata . . . . . . . . . . . .	Text   	 FLAT
+@stack . . . . . . . . . . . . .	Text   	 FLAT
+ALT_MASK . . . . . . . . . . . .	Number	 00000003h   
+BOARD_SIZE . . . . . . . . . . .	Number	 00000004h   
+CAPSLOCK_ON  . . . . . . . . . .	Number	 00000080h   
+CELL_COUNT . . . . . . . . . . .	Number	 00000010h   
+CREATE_ALWAYS  . . . . . . . . .	Number	 00000002h   
+CREATE_NEW . . . . . . . . . . .	Number	 00000001h   
+CTRL_MASK  . . . . . . . . . . .	Number	 0000000Ch   
+CreateFile . . . . . . . . . . .	Text   	 CreateFileA
+DIR_DOWN . . . . . . . . . . . .	Number	 00000003h   
+DIR_LEFT . . . . . . . . . . . .	Number	 00000000h   
+DIR_RIGHT  . . . . . . . . . . .	Number	 00000001h   
+DIR_UP . . . . . . . . . . . . .	Number	 00000002h   
+DO_NOT_SHARE . . . . . . . . . .	Number	 00000000h   
+ENABLE_ECHO_INPUT  . . . . . . .	Number	 00000004h   
+ENABLE_LINE_INPUT  . . . . . . .	Number	 00000002h   
+ENABLE_MOUSE_INPUT . . . . . . .	Number	 00000010h   
+ENABLE_PROCESSED_INPUT . . . . .	Number	 00000001h   
+ENABLE_PROCESSED_OUTPUT  . . . .	Number	 00000001h   
+ENABLE_WINDOW_INPUT  . . . . . .	Number	 00000008h   
+ENABLE_WRAP_AT_EOL_OUTPUT  . . .	Number	 00000002h   
+ENHANCED_KEY . . . . . . . . . .	Number	 00000100h   
+FALSE  . . . . . . . . . . . . .	Number	 00000000h   
+FILE_APPEND_DATA . . . . . . . .	Number	 00000004h   
+FILE_ATTRIBUTE_ARCHIVE . . . . .	Number	 00000020h   
+FILE_ATTRIBUTE_COMPRESSED  . . .	Number	 00000800h   
+FILE_ATTRIBUTE_DEVICE  . . . . .	Number	 00000040h   
+FILE_ATTRIBUTE_DIRECTORY . . . .	Number	 00000010h   
+FILE_ATTRIBUTE_ENCRYPTED . . . .	Number	 00004000h   
+FILE_ATTRIBUTE_HIDDEN  . . . . .	Number	 00000002h   
+FILE_ATTRIBUTE_NORMAL  . . . . .	Number	 00000080h   
+FILE_ATTRIBUTE_NOT_CONTENT_INDEXED .	Number	 00002000h   
+FILE_ATTRIBUTE_OFFLINE . . . . .	Number	 00001000h   
+FILE_ATTRIBUTE_READONLY  . . . .	Number	 00000001h   
+FILE_ATTRIBUTE_REPARSE_POINT . .	Number	 00000400h   
+FILE_ATTRIBUTE_SPARSE_FILE . . .	Number	 00000200h   
+FILE_ATTRIBUTE_SYSTEM  . . . . .	Number	 00000004h   
+FILE_ATTRIBUTE_TEMPORARY . . . .	Number	 00000100h   
+FILE_BEGIN . . . . . . . . . . .	Number	 00000000h   
+FILE_CURRENT . . . . . . . . . .	Number	 00000001h   
+FILE_DELETE_CHILD  . . . . . . .	Number	 00000040h   
+FILE_END . . . . . . . . . . . .	Number	 00000002h   
+FILE_READ_DATA . . . . . . . . .	Number	 00000001h   
+FILE_SHARE_DELETE  . . . . . . .	Number	 00000004h   
+FILE_SHARE_READ  . . . . . . . .	Number	 00000001h   
+FILE_SHARE_WRITE . . . . . . . .	Number	 00000002h   
+FILE_WRITE_DATA  . . . . . . . .	Number	 00000002h   
+FOCUS_EVENT  . . . . . . . . . .	Number	 00000010h   
+FORMAT_MESSAGE_ALLOCATE_BUFFER .	Number	 00000100h   
+FORMAT_MESSAGE_FROM_SYSTEM . . .	Number	 00001000h   
+FormatMessage  . . . . . . . . .	Text   	 FormatMessageA
+GENERIC_ALL  . . . . . . . . . .	Number	 10000000h   
+GENERIC_EXECUTE  . . . . . . . .	Number	 20000000h   
+GENERIC_READ . . . . . . . . . .	Number	 -80000000h   
+GENERIC_WRITE  . . . . . . . . .	Number	 40000000h   
+GetCommandLine . . . . . . . . .	Text   	 GetCommandLineA
+HANDLE . . . . . . . . . . . . .	Text   	 DWORD
+HEAP_GENERATE_EXCEPTIONS . . . .	Number	 00000004h   
+HEAP_GROWABLE  . . . . . . . . .	Number	 00000002h   
+HEAP_NO_SERIALIZE  . . . . . . .	Number	 00000001h   
+HEAP_REALLOC_IN_PLACE_ONLY . . .	Number	 00000010h   
+HEAP_ZERO_MEMORY . . . . . . . .	Number	 00000008h   
+IDABORT  . . . . . . . . . . . .	Number	 00000003h   
+IDCANCEL . . . . . . . . . . . .	Number	 00000002h   
+IDCLOSE  . . . . . . . . . . . .	Number	 00000008h   
+IDCONTINUE . . . . . . . . . . .	Number	 0000000Bh   
+IDHELP . . . . . . . . . . . . .	Number	 00000009h   
+IDIGNORE . . . . . . . . . . . .	Number	 00000005h   
+IDNO . . . . . . . . . . . . . .	Number	 00000007h   
+IDOK . . . . . . . . . . . . . .	Number	 00000001h   
+IDRETRY  . . . . . . . . . . . .	Number	 00000004h   
+IDTIMEOUT  . . . . . . . . . . .	Number	 00007D00h   
+IDTRYAGAIN . . . . . . . . . . .	Number	 0000000Ah   
+IDYES  . . . . . . . . . . . . .	Number	 00000006h   
+INVALID_HANDLE_VALUE . . . . . .	Number	 -00000001h   
+KBDOWN_FLAG  . . . . . . . . . .	Number	 00000001h   
+KEY_EVENT  . . . . . . . . . . .	Number	 00000001h   
+KEY_MASKS  . . . . . . . . . . .	Number	 0000001Fh   
+KEY_QUIT . . . . . . . . . . . .	Number	 00000005h   
+KEY_RESTART  . . . . . . . . . .	Number	 00000004h   
+LEFT_ALT_PRESSED . . . . . . . .	Number	 00000002h   
+LEFT_CTRL_PRESSED  . . . . . . .	Number	 00000008h   
+MAX_MOVES  . . . . . . . . . . .	Number	 00000010h   
+MB_ABORTRETRYIGNORE  . . . . . .	Number	 00000002h   
+MB_APPLMODAL . . . . . . . . . .	Number	 00000000h   
+MB_CANCELTRYCONTINUE . . . . . .	Number	 00000006h   
+MB_DEFBUTTON1  . . . . . . . . .	Number	 00000000h   
+MB_DEFBUTTON2  . . . . . . . . .	Number	 00000100h   
+MB_DEFBUTTON3  . . . . . . . . .	Number	 00000200h   
+MB_DEFBUTTON4  . . . . . . . . .	Number	 00000300h   
+MB_HELP  . . . . . . . . . . . .	Number	 00004000h   
+MB_ICONASTERISK  . . . . . . . .	Number	 00000040h   
+MB_ICONERROR . . . . . . . . . .	Number	 00000010h   
+MB_ICONEXCLAMATION . . . . . . .	Number	 00000030h   
+MB_ICONHAND  . . . . . . . . . .	Number	 00000010h   
+MB_ICONINFORMATION . . . . . . .	Number	 00000040h   
+MB_ICONQUESTION  . . . . . . . .	Number	 00000020h   
+MB_ICONSTOP  . . . . . . . . . .	Number	 00000010h   
+MB_ICONWARNING . . . . . . . . .	Number	 00000030h   
+MB_OKCANCEL  . . . . . . . . . .	Number	 00000001h   
+MB_OK  . . . . . . . . . . . . .	Number	 00000000h   
+MB_RETRYCANCEL . . . . . . . . .	Number	 00000005h   
+MB_SYSTEMMODAL . . . . . . . . .	Number	 00001000h   
+MB_TASKMODAL . . . . . . . . . .	Number	 00002000h   
+MB_USERICON  . . . . . . . . . .	Number	 00000080h   
+MB_YESNOCANCEL . . . . . . . . .	Number	 00000003h   
+MB_YESNO . . . . . . . . . . . .	Number	 00000004h   
+MENU_EVENT . . . . . . . . . . .	Number	 00000008h   
+MOUSE_EVENT  . . . . . . . . . .	Number	 00000002h   
+MessageBox . . . . . . . . . . .	Text   	 MessageBoxA
+NULL . . . . . . . . . . . . . .	Number	 00000000h   
+NUMLOCK_ON . . . . . . . . . . .	Number	 00000020h   
+OPEN_ALWAYS  . . . . . . . . . .	Number	 00000004h   
+OPEN_EXISTING  . . . . . . . . .	Number	 00000003h   
+PeekConsoleInput . . . . . . . .	Text   	 PeekConsoleInputA
+RIGHT_ALT_PRESSED  . . . . . . .	Number	 00000001h   
+RIGHT_CTRL_PRESSED . . . . . . .	Number	 00000004h   
+ReadConsoleInput . . . . . . . .	Text   	 ReadConsoleInputA
+ReadConsole  . . . . . . . . . .	Text   	 ReadConsoleA
+SCROLLLOCK_ON  . . . . . . . . .	Number	 00000040h   
+SHIFT_MASK . . . . . . . . . . .	Number	 00000010h   
+SHIFT_PRESSED  . . . . . . . . .	Number	 00000010h   
+STD_ERROR_HANDLE . . . . . . . .	Number	 -0000000Ch   
+STD_INPUT_HANDLE . . . . . . . .	Number	 -0000000Ah   
+STD_OUTPUT_HANDLE  . . . . . . .	Number	 -0000000Bh   
+SetConsoleTitle  . . . . . . . .	Text   	 SetConsoleTitleA
+TAB  . . . . . . . . . . . . . .	Number	 00000009h   
+TRUE . . . . . . . . . . . . . .	Number	 00000001h   
+TRUNCATE_EXISTING  . . . . . . .	Number	 00000005h   
+VK_11  . . . . . . . . . . . . .	Number	 000000BDh   
+VK_12  . . . . . . . . . . . . .	Number	 000000BBh   
+VK_ADD . . . . . . . . . . . . .	Number	 0000006Bh   
+VK_BACK  . . . . . . . . . . . .	Number	 00000008h   
+VK_CANCEL  . . . . . . . . . . .	Number	 00000003h   
+VK_CAPITAL . . . . . . . . . . .	Number	 00000014h   
+VK_CLEAR . . . . . . . . . . . .	Number	 0000000Ch   
+VK_CONTROL . . . . . . . . . . .	Number	 00000011h   
+VK_DECIMAL . . . . . . . . . . .	Number	 0000006Eh   
+VK_DELETE  . . . . . . . . . . .	Number	 0000002Eh   
+VK_DIVIDE  . . . . . . . . . . .	Number	 0000006Fh   
+VK_DOWN  . . . . . . . . . . . .	Number	 00000028h   
+VK_END . . . . . . . . . . . . .	Number	 00000023h   
+VK_ESCAPE  . . . . . . . . . . .	Number	 0000001Bh   
+VK_EXECUTE . . . . . . . . . . .	Number	 0000002Bh   
+VK_F10 . . . . . . . . . . . . .	Number	 00000079h   
+VK_F11 . . . . . . . . . . . . .	Number	 0000007Ah   
+VK_F12 . . . . . . . . . . . . .	Number	 0000007Bh   
+VK_F13 . . . . . . . . . . . . .	Number	 0000007Ch   
+VK_F14 . . . . . . . . . . . . .	Number	 0000007Dh   
+VK_F15 . . . . . . . . . . . . .	Number	 0000007Eh   
+VK_F16 . . . . . . . . . . . . .	Number	 0000007Fh   
+VK_F17 . . . . . . . . . . . . .	Number	 00000080h   
+VK_F18 . . . . . . . . . . . . .	Number	 00000081h   
+VK_F19 . . . . . . . . . . . . .	Number	 00000082h   
+VK_F1  . . . . . . . . . . . . .	Number	 00000070h   
+VK_F20 . . . . . . . . . . . . .	Number	 00000083h   
+VK_F21 . . . . . . . . . . . . .	Number	 00000084h   
+VK_F22 . . . . . . . . . . . . .	Number	 00000085h   
+VK_F23 . . . . . . . . . . . . .	Number	 00000086h   
+VK_F24 . . . . . . . . . . . . .	Number	 00000087h   
+VK_F2  . . . . . . . . . . . . .	Number	 00000071h   
+VK_F3  . . . . . . . . . . . . .	Number	 00000072h   
+VK_F4  . . . . . . . . . . . . .	Number	 00000073h   
+VK_F5  . . . . . . . . . . . . .	Number	 00000074h   
+VK_F6  . . . . . . . . . . . . .	Number	 00000075h   
+VK_F7  . . . . . . . . . . . . .	Number	 00000076h   
+VK_F8  . . . . . . . . . . . . .	Number	 00000077h   
+VK_F9  . . . . . . . . . . . . .	Number	 00000078h   
+VK_HELP  . . . . . . . . . . . .	Number	 0000002Fh   
+VK_HOME  . . . . . . . . . . . .	Number	 00000024h   
+VK_INSERT  . . . . . . . . . . .	Number	 0000002Dh   
+VK_LBUTTON . . . . . . . . . . .	Number	 00000001h   
+VK_LCONTROL  . . . . . . . . . .	Number	 000000A2h   
+VK_LEFT  . . . . . . . . . . . .	Number	 00000025h   
+VK_LMENU . . . . . . . . . . . .	Number	 000000A4h   
+VK_LSHIFT  . . . . . . . . . . .	Number	 000000A0h   
+VK_MENU  . . . . . . . . . . . .	Number	 00000012h   
+VK_MULTIPLY  . . . . . . . . . .	Number	 0000006Ah   
+VK_NEXT  . . . . . . . . . . . .	Number	 00000022h   
+VK_NUMLOCK . . . . . . . . . . .	Number	 00000090h   
+VK_NUMPAD0 . . . . . . . . . . .	Number	 00000060h   
+VK_NUMPAD1 . . . . . . . . . . .	Number	 00000061h   
+VK_NUMPAD2 . . . . . . . . . . .	Number	 00000062h   
+VK_NUMPAD3 . . . . . . . . . . .	Number	 00000063h   
+VK_NUMPAD4 . . . . . . . . . . .	Number	 00000064h   
+VK_NUMPAD5 . . . . . . . . . . .	Number	 00000065h   
+VK_NUMPAD6 . . . . . . . . . . .	Number	 00000066h   
+VK_NUMPAD7 . . . . . . . . . . .	Number	 00000067h   
+VK_NUMPAD8 . . . . . . . . . . .	Number	 00000068h   
+VK_NUMPAD9 . . . . . . . . . . .	Number	 00000069h   
+VK_PAUSE . . . . . . . . . . . .	Number	 00000013h   
+VK_PRINT . . . . . . . . . . . .	Number	 0000002Ah   
+VK_PRIOR . . . . . . . . . . . .	Number	 00000021h   
+VK_RBUTTON . . . . . . . . . . .	Number	 00000002h   
+VK_RCONTROL  . . . . . . . . . .	Number	 000000A3h   
+VK_RETURN  . . . . . . . . . . .	Number	 0000000Dh   
+VK_RIGHT . . . . . . . . . . . .	Number	 00000027h   
+VK_RMENU . . . . . . . . . . . .	Number	 000000A5h   
+VK_RSHIFT  . . . . . . . . . . .	Number	 000000A1h   
+VK_SCROLL  . . . . . . . . . . .	Number	 00000091h   
+VK_SEPARATER . . . . . . . . . .	Number	 0000006Ch   
+VK_SHIFT . . . . . . . . . . . .	Number	 00000010h   
+VK_SNAPSHOT  . . . . . . . . . .	Number	 0000002Ch   
+VK_SPACE . . . . . . . . . . . .	Number	 00000020h   
+VK_SUBTRACT  . . . . . . . . . .	Number	 0000006Dh   
+VK_TAB . . . . . . . . . . . . .	Number	 00000009h   
+VK_UP  . . . . . . . . . . . . .	Number	 00000026h   
+WINDOW_BUFFER_SIZE_EVENT . . . .	Number	 00000004h   
+WriteConsoleOutputCharacter  . .	Text   	 WriteConsoleOutputCharacterA
+WriteConsole . . . . . . . . . .	Text   	 WriteConsoleA
+black  . . . . . . . . . . . . .	Number	 00000000h   
+blue . . . . . . . . . . . . . .	Number	 00000001h   
+board  . . . . . . . . . . . . .	DWord	 00000000 _DATA	
+brown  . . . . . . . . . . . . .	Number	 00000006h   
+cyan . . . . . . . . . . . . . .	Number	 00000003h   
+dirTable . . . . . . . . . . . .	DWord	 000000C5 _DATA	
+exit . . . . . . . . . . . . . .	Text   	 INVOKE ExitProcess,0
+gray . . . . . . . . . . . . . .	Number	 00000008h   
+green  . . . . . . . . . . . . .	Number	 00000002h   
+lightBlue  . . . . . . . . . . .	Number	 00000009h   
+lightCyan  . . . . . . . . . . .	Number	 0000000Bh   
+lightGray  . . . . . . . . . . .	Number	 00000007h   
+lightGreen . . . . . . . . . . .	Number	 0000000Ah   
+lightMagenta . . . . . . . . . .	Number	 0000000Dh   
+lightRed . . . . . . . . . . . .	Number	 0000000Ch   
+lineDown . . . . . . . . . . . .	Byte	 000000B5 _DATA	
+lineLeft . . . . . . . . . . . .	Byte	 00000085 _DATA	
+lineRight  . . . . . . . . . . .	Byte	 00000095 _DATA	
+lineUp . . . . . . . . . . . . .	Byte	 000000A5 _DATA	
+magenta  . . . . . . . . . . . .	Number	 00000005h   
+moveCount  . . . . . . . . . . .	DWord	 00000159 _DATA	
+moveFrom . . . . . . . . . . . .	Byte	 000000E9 _DATA	
+moveMerge  . . . . . . . . . . .	Byte	 00000149 _DATA	
+moveTo . . . . . . . . . . . . .	Byte	 000000F9 _DATA	
+moveVal  . . . . . . . . . . . .	DWord	 00000109 _DATA	
+moved  . . . . . . . . . . . . .	Byte	 00000084 _DATA	
+msgArrow . . . . . . . . . . . .	Byte	 000002A0 _DATA	
+msgCount . . . . . . . . . . . .	Byte	 0000026A _DATA	
+msgGameOver  . . . . . . . . . .	Byte	 0000030B _DATA	
+msgInputPrompt . . . . . . . . .	Byte	 000002DF _DATA	
+msgMerge . . . . . . . . . . . .	Byte	 000002AF _DATA	
+msgMoved . . . . . . . . . . . .	Byte	 0000025F _DATA	
+msgMoves . . . . . . . . . . . .	Byte	 0000027E _DATA	
+msgPlay  . . . . . . . . . . . .	Byte	 000002BA _DATA	
+msgScore . . . . . . . . . . . .	Byte	 00000257 _DATA	
+msgValue . . . . . . . . . . . .	Byte	 000002A5 _DATA	
+msgWin . . . . . . . . . . . . .	Byte	 0000032F _DATA	
+noMoveBoard  . . . . . . . . . .	DWord	 0000019D _DATA	
+oldBoard . . . . . . . . . . . .	DWord	 00000040 _DATA	
+outBuf . . . . . . . . . . . . .	DWord	 000000D5 _DATA	
+outMerged  . . . . . . . . . . .	Byte	 000000E5 _DATA	
+red  . . . . . . . . . . . . . .	Number	 00000004h   
+score  . . . . . . . . . . . . .	DWord	 00000080 _DATA	
+tDown  . . . . . . . . . . . . .	Byte	 0000021B _DATA	
+tLeft  . . . . . . . . . . . . .	Byte	 000001DD _DATA	
+tNoMove  . . . . . . . . . . . .	Byte	 00000230 _DATA	
+tRight . . . . . . . . . . . . .	Byte	 000001F2 _DATA	
+tUp  . . . . . . . . . . . . . .	Byte	 00000208 _DATA	
+testBoard  . . . . . . . . . . .	DWord	 0000015D _DATA	
+white  . . . . . . . . . . . . .	Number	 0000000Fh   
+wsprintf . . . . . . . . . . . .	Text   	 wsprintfA
+yellow . . . . . . . . . . . . .	Number	 0000000Eh   
+
+	   0 Warnings
+	   0 Errors
