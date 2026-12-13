@@ -133,9 +133,6 @@ main PROC
     INVOKE RandomSetCell
     INVOKE RandomSetCell
 PlayLoop:
-    call ENDGAME
-    cmp eax, 0
-    je PlayEnd
     call Clrscr
     mov  edx, OFFSET msgPlay
     call WriteString
@@ -146,6 +143,10 @@ PlayLoop:
     call Crlf
     INVOKE DebugPrintBoard
     INVOKE PrintStatus
+
+    call ENDGAME
+    cmp eax, 0
+    je PlayEnd
 
     INVOKE GetInput
     cmp  eax, KEY_QUIT
@@ -663,11 +664,8 @@ PrintMoves ENDP
 ; ------------------------------------------------------------
 ; ENDGAME : 檢查遊戲是否結束（沒有空格且不能移動）
 ; ------------------------------------------------------------
-ENDGAME PROC USES ecx
+ENDGAME PROC USES ecx edx
     mov ecx, 0
-    INVOKE CountEmpty
-    cmp  eax, 0
-    jne  EG_NotEnd                       ; 還有空格，遊戲沒結束
 
     ; 已經2048獲勝
 Detect2048:
@@ -678,6 +676,10 @@ Detect2048:
     cmp ecx, CELL_COUNT
     jb  Detect2048
 
+    INVOKE CountEmpty
+    cmp  eax, 0
+    jne  EG_NotEnd                       ; 還有空格，遊戲沒結束
+
     ; 看能否移動
     INVOKE GetCanMove
     cmp  eax, 0
@@ -685,13 +687,16 @@ Detect2048:
     mov  edx, OFFSET msgGameOver
     call WriteString
     call Crlf
+    mov  eax, 0
     ret
 EG_NotEnd:
+    mov  eax, 1
     ret
 EG_Win:
     mov  edx, OFFSET msgWin
     call WriteString
     call Crlf
+    mov  eax, 0
     ret
 ENDGAME ENDP
 END main
