@@ -1,7 +1,7 @@
 ; ============================================================
 ; 2048 - 組合語言期末專題
 ; 目前進度：遊戲本體完成（移動合併、隨機方塊、分數、勝負判斷、重新開始）
-;           彩色棋盤畫面（DrawBoard）
+;           遊戲畫面：左邊棋盤、右邊大標題與 SCORE/BEST/MOVES 面板、立體方塊
 ; 下一步：滑動與合併動畫
 ; --------代表區塊
 ; ********代表之後刪除
@@ -28,22 +28,49 @@ STATE_WON     = 1                       ; 遊戲狀態：勝利
 STATE_LOST    = 2                       ; 遊戲狀態：失敗（不能再動）
 
 ; ---------- 畫面配置（單位：字元） ----------
-TILE_W    = 8                           ; 方塊寬度
-TILE_H    = 3                           ; 方塊高度
-GAP       = 1                           ; 方塊之間的間隔
-BOARD_X   = 2                           ; 棋盤左上角 X
-BOARD_Y   = 3                           ; 棋盤左上角 Y
-BOARD_W   = BOARD_SIZE * (TILE_W + GAP) + GAP   ; 棋盤總寬 37
-BOARD_H   = BOARD_SIZE * (TILE_H + GAP) + GAP   ; 棋盤總高 17
-TITLE_Y   = 1                           ; 標題、分數那一列
-HELP_Y    = BOARD_Y + BOARD_H + 1       ; 操作說明那一列
-MSG_Y     = HELP_Y + 2                  ; 結束訊息那一列（下一列放提示）
-MSG_WIDTH = 50                          ; 清除訊息時要蓋掉的寬度
+TILE_W    = 10                          ; 方塊寬度
+TILE_H    = 4                           ; 方塊高度（上面 3 列正面 + 最下面 1 列陰影）
+SHADOW_W  = 1                           ; 右側陰影寬度
+FACE_W    = TILE_W - SHADOW_W           ; 方塊正面寬度 9
+GAP_X     = 2                           ; 方塊左右間隔（字元比較窄，所以比上下大）
+GAP_Y     = 1                           ; 方塊上下間隔
+BOARD_W   = BOARD_SIZE * (TILE_W + GAP_X) + GAP_X   ; 棋盤總寬 50
+BOARD_H   = BOARD_SIZE * (TILE_H + GAP_Y) + GAP_Y   ; 棋盤總高 21
 
-; ---------- 顏色（SetTextColor 用：背景 * 16 + 文字） ----------
-NORMAL_COLOR = black * 16 + lightGray   ; 一般文字
+; 版面：左邊是棋盤，右邊是大標題、三個面板、操作說明
+; 總共 88 x 25，一般主控台（120 x 30）放得下；視窗比較大時整個版面會置中
+MARGIN    = 2                           ; 版面四周留白
+
+BOARD_X   = MARGIN                      ; 棋盤左上角
+BOARD_Y   = 1                           ; 棋盤佔第 1 ~ 21 列
+
+SIDE_X    = BOARD_X + BOARD_W + 4       ; 右側欄的左邊位置 56
+SIDE_W    = 30                          ; 右側欄寬度
+
+TITLE_PIX_W = 2                         ; 大標題每個像素佔 2 個字元寬
+TITLE_DIGIT_W = 3 * TITLE_PIX_W         ; 每個數字 3 像素寬 = 6 字元
+TITLE_SPACE = 2                         ; 數字之間的間隔
+TITLE_W   = 4 * TITLE_DIGIT_W + 3 * TITLE_SPACE    ; 大標題總寬 30
+TITLE_H   = 5                           ; 大標題高度（5 像素）
+TITLE_X   = SIDE_X + (SIDE_W - TITLE_W) / 2
+TITLE_Y   = BOARD_Y                     ; 跟棋盤頂端對齊
+
+PANEL_W   = SIDE_W                      ; SCORE / BEST / MOVES 面板，上下排列
+PANEL_H   = 3
+PANEL_GAP = 1
+PANEL_Y   = TITLE_Y + TITLE_H + 2       ; 第一個面板在第 8 列
+
+HELP_Y    = BOARD_Y + BOARD_H - 2       ; 操作說明 2 列，跟棋盤底部對齊
+
+SCREEN_W  = SIDE_X + SIDE_W + MARGIN    ; 版面總寬 88
+MSG_Y     = BOARD_Y + BOARD_H + 1       ; 結束訊息在棋盤下方（下一列放提示）
+SCREEN_H  = MSG_Y + 2                   ; 版面總高 25
+
+; ---------- 顏色（背景 * 16 + 文字），不用黑底 ----------
+PAGE_COLOR   = lightGray * 16 + black   ; 整個視窗的底色
 FRAME_COLOR  = gray * 16 + gray         ; 棋盤外框
-TITLE_COLOR  = black * 16 + yellow      ; 標題
+PANEL_COLOR  = gray * 16 + white        ; 面板數字
+LABEL_COLOR  = gray * 16 + lightGray    ; 面板標籤
 
 ; ---------- 程序宣告（給 INVOKE 用） ----------
 ClearBoard      PROTO
@@ -61,15 +88,19 @@ CheckWin        PROTO
 GetCanMove      PROTO
 CheckState      PROTO
 InitGame        PROTO
+SetupConsole    PROTO
 InitScreen      PROTO
+DrawTitle       PROTO
 DrawBoard       PROTO
-DrawHeader      PROTO
+DrawPanel       PROTO, slot:DWORD, lblPtr:DWORD, val:DWORD
 DrawTile        PROTO, idx:DWORD
 DrawTileAt      PROTO, x:DWORD, y:DWORD, val:DWORD
-GetTileColor    PROTO, val:DWORD
+TileColorIndex  PROTO, val:DWORD
 DigitCount      PROTO, val:DWORD
 WriteSpaces     PROTO, count:DWORD
 ShowMessage     PROTO, msgPtr:DWORD, row:DWORD
+ShowText        PROTO, msgPtr:DWORD, x:DWORD, row:DWORD, areaW:DWORD
+GotoxyO         PROTO
 
 
 .data
@@ -88,6 +119,7 @@ score     DWORD 0                       ; 目前分數（在 SlideLine 合併時
 moved     BYTE  0                       ; 這回合是否有方塊移動（1 = 有）
 gameState BYTE  STATE_PLAYING           ; 遊戲狀態，由 CheckState 設定
 stepCount DWORD 0                       ; 移動次數（只算有方塊真的移動的回合）
+bestScore DWORD 0                       ; 最高分（重新開始不會清掉，關掉程式才會）
 
 ; ---------- 方向索引表 ----------
 ; 每個方向 4 條線，每條線 4 格，共 16 個索引
@@ -115,30 +147,70 @@ moveCount DWORD 0                       ; 這回合記錄了幾筆
 
 ; ---------- 方塊顏色表 ----------
 ; 索引 = 2 的次方數：0 = 空格，1 = 2，2 = 4，...，11 = 2048，12 = 更大
-; 想換顏色直接改這張表就好
-tileColors BYTE black      * 16 + black      ; 空格
-           BYTE lightGray  * 16 + black      ; 2
-           BYTE white      * 16 + black      ; 4
-           BYTE brown      * 16 + white      ; 8
-           BYTE red        * 16 + white      ; 16
-           BYTE lightRed   * 16 + white      ; 32
-           BYTE magenta    * 16 + white      ; 64
-           BYTE yellow     * 16 + black      ; 128
-           BYTE green      * 16 + white      ; 256
-           BYTE cyan       * 16 + white      ; 512
-           BYTE lightBlue  * 16 + white      ; 1024
-           BYTE lightMagenta * 16 + white    ; 2048
-           BYTE blue       * 16 + yellow     ; 4096 以上
+;
+; 配色原則：陰影 = 同一個色相、比較暗的顏色（像真實物體背光那一面）
+; 主控台 16 色剛好是 8 組「亮 / 暗」配對：
+;   white/lightGray  yellow/brown  lightRed/red  lightMagenta/magenta
+;   lightBlue/blue   lightCyan/cyan  lightGreen/green  lightGray/gray
+; 所以正面一律用亮色、陰影用同組的暗色；
+; 顏色不夠 12 種，大數字重複用色組，改用不同的數字顏色區分
+;
+; tileFace = 正面（背景 * 16 + 數字顏色），tileEdge = 陰影
+tileFace BYTE lightGray    * 16 + lightGray  ; 空格
+         BYTE white        * 16 + black      ; 2
+         BYTE yellow       * 16 + black      ; 4
+         BYTE lightRed     * 16 + white      ; 8
+         BYTE lightMagenta * 16 + white      ; 16
+         BYTE lightBlue    * 16 + white      ; 32
+         BYTE lightCyan    * 16 + black      ; 64
+         BYTE lightGreen   * 16 + black      ; 128
+         BYTE yellow       * 16 + red        ; 256
+         BYTE lightRed     * 16 + yellow     ; 512
+         BYTE lightMagenta * 16 + yellow     ; 1024
+         BYTE lightBlue    * 16 + yellow     ; 2048
+         BYTE lightGreen   * 16 + blue       ; 4096 以上
+tileEdge BYTE lightGray    * 16              ; 空格（平的，不做陰影）
+         BYTE lightGray    * 16              ; 2
+         BYTE brown        * 16              ; 4
+         BYTE red          * 16              ; 8
+         BYTE magenta      * 16              ; 16
+         BYTE blue         * 16              ; 32
+         BYTE cyan         * 16              ; 64
+         BYTE green        * 16              ; 128
+         BYTE brown        * 16              ; 256
+         BYTE red          * 16              ; 512
+         BYTE magenta      * 16              ; 1024
+         BYTE blue         * 16              ; 2048
+         BYTE green        * 16              ; 4096 以上
 TILE_COLOR_MAX = 12
 
+; ---------- 大標題像素字型 ----------
+; 每個數字 5 列，每列 3 個像素（bit 2 = 最左邊）
+titleFont   BYTE 111b, 001b, 111b, 100b, 111b    ; 2
+            BYTE 111b, 101b, 101b, 101b, 111b    ; 0
+            BYTE 101b, 101b, 111b, 001b, 001b    ; 4
+            BYTE 111b, 101b, 111b, 101b, 111b    ; 8
+titleColors BYTE lightRed * 16, yellow * 16, lightGreen * 16, lightCyan * 16
+
+; ---------- 視窗設定 ----------
+winTitle    BYTE "2048", 0
+hideCursor  CONSOLE_CURSOR_INFO <100, 0>          ; bVisible = 0 隱藏游標
+tinyRect    SMALL_RECT <0, 0, 1, 1>
+screenRect  SMALL_RECT <0, 0, SCREEN_W - 1, SCREEN_H - 1>
+screenSize  COORD <SCREEN_W, SCREEN_H>
+bufInfo     CONSOLE_SCREEN_BUFFER_INFO <>
+offX        BYTE 0                      ; 版面置中用的位移（SetupConsole 算出來）
+offY        BYTE 0
+
 ; ---------- 畫面文字（英文避免主控台中文亂碼） ----------
-msgTitle       BYTE "2048", 0
-msgInputPrompt BYTE "Arrow keys: move   R: restart   Q: quit", 0
-msgScore       BYTE "Score: ", 0
-msgSteps       BYTE "   Moves: ", 0
+lblScore       BYTE "SCORE", 0
+lblBest        BYTE "BEST", 0
+lblMoves       BYTE "MOVES", 0
+msgHelp1       BYTE "Arrow keys : move", 0
+msgHelp2       BYTE "R : restart     Q : quit", 0
 msgGameOver    BYTE "GAME OVER! There are no more moves!", 0
 msgWin         BYTE "CONGRATULATIONS! You reached 2048!", 0
-msgEndPrompt   BYTE "Press R to restart, or Q to quit:", 0
+msgEndPrompt   BYTE "Press R to restart, or Q to quit", 0
 
 .code
 ; ------------------------------------------------------------
@@ -146,6 +218,7 @@ msgEndPrompt   BYTE "Press R to restart, or Q to quit:", 0
 ; ------------------------------------------------------------
 main PROC
     call Randomize                      ; 亂數種子，整個程式只需要呼叫一次
+    INVOKE SetupConsole                 ; 視窗大小、標題、隱藏游標
     INVOKE InitGame
     INVOKE InitScreen
 
@@ -169,6 +242,11 @@ DoMove:
     cmp  moved, 0
     je   GameLoop                       ; 沒有方塊移動就不產生新方塊、不算步數
     inc  stepCount                      ; 移動次數 +1
+    mov  eax, score                     ; 更新最高分
+    cmp  eax, bestScore
+    jbe  SkipBest
+    mov  bestScore, eax
+SkipBest:
     INVOKE RandomSetCell
 
     ; ===== 檢查勝負 =====
@@ -196,12 +274,10 @@ WaitRestart:
     jmp  GameLoop
 
 GameEnd:
-    ; ===== 離開前把顏色和游標位置恢復正常 =====
-    mov  eax, NORMAL_COLOR
-    call SetTextColor
-    mov  dh, MSG_Y + 2
+    ; ===== 游標移到最下面再結束 =====
+    mov  dh, SCREEN_H - 1
     mov  dl, 0
-    call Gotoxy
+    call GotoxyO
     exit
 main ENDP
 
@@ -640,23 +716,74 @@ CS_Done:
 CheckState ENDP
 
 ; ------------------------------------------------------------
+; SetupConsole
+; 設定視窗：標題、大小剛好容納遊戲畫面（沒有捲軸）、隱藏游標
+; 注意：如果程式是在 Windows Terminal 裡開啟，視窗大小的設定會被忽略
+; ------------------------------------------------------------
+SetupConsole PROC USES eax ebx ecx
+    INVOKE SetConsoleTitle, ADDR winTitle
+
+    INVOKE GetStdHandle, STD_OUTPUT_HANDLE
+    mov  ebx, eax                       ; EBX = 主控台輸出 handle
+
+    ; 先把視窗縮到最小，才能把緩衝區縮小到跟視窗一樣大
+    INVOKE SetConsoleWindowInfo, ebx, 1, ADDR tinyRect
+    INVOKE SetConsoleScreenBufferSize, ebx, screenSize
+    INVOKE SetConsoleWindowInfo, ebx, 1, ADDR screenRect
+
+    INVOKE SetConsoleCursorInfo, ebx, ADDR hideCursor
+
+    ; ===== 算出置中的位移 =====
+    ; 視窗大小沒改成功（例如 Windows Terminal）時，視窗會比版面大，
+    ; 就把整個版面移到視窗中間；視窗比版面小時位移為 0
+    INVOKE GetConsoleScreenBufferInfo, ebx, ADDR bufInfo
+
+    movzx eax, bufInfo.srWindow.Right
+    movzx ecx, bufInfo.srWindow.Left
+    sub  eax, ecx
+    inc  eax                            ; EAX = 視窗寬
+    sub  eax, SCREEN_W
+    jle  SC_NoX
+    shr  eax, 1
+    add  eax, ecx                       ; 加上視窗左邊的位置
+    mov  offX, al
+SC_NoX:
+    movzx eax, bufInfo.srWindow.Bottom
+    movzx ecx, bufInfo.srWindow.Top
+    sub  eax, ecx
+    inc  eax                            ; EAX = 視窗高
+    sub  eax, SCREEN_H
+    jle  SC_NoY
+    shr  eax, 1
+    add  eax, ecx
+    mov  offY, al
+SC_NoY:
+    ret
+SetupConsole ENDP
+
+; ------------------------------------------------------------
+; GotoxyO
+; 跟 Irvine 的 Gotoxy 一樣（DH = 列，DL = 行），但會加上置中位移
+; 畫面上所有定位都用這個，版面才能整個搬到視窗中間
+; ------------------------------------------------------------
+GotoxyO PROC USES edx
+    add  dl, offX
+    add  dh, offY
+    call Gotoxy
+    ret
+GotoxyO ENDP
+
+; ------------------------------------------------------------
 ; InitScreen
-; 清空畫面，畫出不會變的部分：標題、棋盤外框、操作說明
+; 用底色清空整個視窗，畫出不會變的部分：大標題、棋盤外框、操作說明
 ; 開局和重新開始時呼叫一次（每回合不重畫，畫面才不會閃）
 ; ------------------------------------------------------------
 InitScreen PROC USES eax ecx edx
-    mov  eax, NORMAL_COLOR
+    mov  eax, PAGE_COLOR
     call SetTextColor
-    call Clrscr
+    call Clrscr                         ; Clrscr 會用目前的顏色塗滿整個視窗
 
-    ; ===== 標題 =====
-    mov  eax, TITLE_COLOR
-    call SetTextColor
-    mov  dh, TITLE_Y
-    mov  dl, BOARD_X
-    call Gotoxy
-    mov  edx, OFFSET msgTitle
-    call WriteString
+    INVOKE DrawTitle
 
     ; ===== 棋盤外框：用外框色把整塊棋盤區域塗滿 =====
     mov  eax, FRAME_COLOR
@@ -667,29 +794,74 @@ IS_Row:
     add  eax, ecx
     mov  dh, al
     mov  dl, BOARD_X
-    call Gotoxy
+    call GotoxyO
     INVOKE WriteSpaces, BOARD_W
     inc  ecx
     cmp  ecx, BOARD_H
     jb   IS_Row
 
-    ; ===== 操作說明 =====
-    mov  eax, NORMAL_COLOR
-    call SetTextColor
-    mov  dh, HELP_Y
-    mov  dl, BOARD_X
-    call Gotoxy
-    mov  edx, OFFSET msgInputPrompt
-    call WriteString
+    INVOKE ShowText, OFFSET msgHelp1, SIDE_X, HELP_Y, SIDE_W
+    INVOKE ShowText, OFFSET msgHelp2, SIDE_X, HELP_Y + 1, SIDE_W
     ret
 InitScreen ENDP
 
 ; ------------------------------------------------------------
-; DrawBoard
-; 每回合呼叫：更新分數、移動次數和 16 個方塊
+; DrawTitle
+; 用色塊拼出大大的「2048」，每個數字是 3x5 像素
 ; ------------------------------------------------------------
-DrawBoard PROC USES ecx edx
-    INVOKE DrawHeader
+DrawTitle PROC USES eax ebx ecx edx esi edi
+    mov  esi, 0                         ; ESI = 第幾個數字 (0..3)
+DTL_Digit:
+    mov  edi, 0                         ; EDI = 第幾列 (0..4)
+DTL_Row:
+    ; 游標移到這個數字這一列的開頭
+    mov  eax, edi
+    add  eax, TITLE_Y
+    mov  dh, al
+    mov  eax, esi
+    imul eax, eax, TITLE_DIGIT_W + TITLE_SPACE
+    add  eax, TITLE_X
+    mov  dl, al
+    call GotoxyO
+
+    ; 取出這一列的像素：titleFont[數字 * 5 + 列]
+    mov  eax, esi
+    imul eax, eax, TITLE_H
+    add  eax, edi
+    movzx ebx, titleFont[eax]
+
+    mov  ecx, 3                         ; 每列 3 個像素，從最左邊（bit 2）開始
+DTL_Pixel:
+    mov  eax, PAGE_COLOR                ; 預設是底色
+    bt   ebx, 2                         ; 看目前最左邊的像素
+    jnc  DTL_Draw
+    movzx eax, titleColors[esi]         ; 有像素就用這個數字的顏色
+DTL_Draw:
+    call SetTextColor
+    INVOKE WriteSpaces, TITLE_PIX_W
+    shl  ebx, 1                         ; 下一個像素移到 bit 2
+    loop DTL_Pixel
+
+    inc  edi
+    cmp  edi, TITLE_H
+    jb   DTL_Row
+    inc  esi
+    cmp  esi, 4
+    jb   DTL_Digit
+
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+DrawTitle ENDP
+
+; ------------------------------------------------------------
+; DrawBoard
+; 每回合呼叫：更新三個面板和 16 個方塊
+; ------------------------------------------------------------
+DrawBoard PROC USES ecx
+    INVOKE DrawPanel, 0, OFFSET lblScore, score
+    INVOKE DrawPanel, 1, OFFSET lblBest, bestScore
+    INVOKE DrawPanel, 2, OFFSET lblMoves, stepCount
 
     mov  ecx, 0
 DB_Loop:
@@ -697,36 +869,72 @@ DB_Loop:
     inc  ecx
     cmp  ecx, CELL_COUNT
     jb   DB_Loop
-
-    ; 游標移到棋盤下方，不要停在方塊上
-    mov  dh, MSG_Y + 2
-    mov  dl, 0
-    call Gotoxy
     ret
 DrawBoard ENDP
 
 ; ------------------------------------------------------------
-; DrawHeader
-; 在標題右邊印出分數與移動次數
+; DrawPanel
+; 在右側欄畫一個分數面板：第一列標籤、第二列數字，都置中
+; 輸入：slot = 第幾個面板（0 在最上面），lblPtr = 標籤字串，val = 數字
 ; ------------------------------------------------------------
-DrawHeader PROC USES eax edx
-    mov  eax, NORMAL_COLOR
-    call SetTextColor
-    mov  dh, TITLE_Y
-    mov  dl, BOARD_X + 10
-    call Gotoxy
+DrawPanel PROC USES eax ebx ecx edx esi, slot:DWORD, lblPtr:DWORD, val:DWORD
+    ; ESI = 面板頂端的列 = PANEL_Y + slot * (PANEL_H + PANEL_GAP)
+    mov  esi, slot
+    imul esi, esi, PANEL_H + PANEL_GAP
+    add  esi, PANEL_Y
 
-    mov  edx, OFFSET msgScore
+    ; ===== 先把整塊面板塗滿 =====
+    mov  eax, PANEL_COLOR
+    call SetTextColor
+    mov  ecx, 0
+DPN_Fill:
+    mov  eax, esi
+    add  eax, ecx
+    mov  dh, al
+    mov  dl, SIDE_X
+    call GotoxyO
+    INVOKE WriteSpaces, PANEL_W
+    inc  ecx
+    cmp  ecx, PANEL_H
+    jb   DPN_Fill
+
+    ; ===== 標籤置中 =====
+    INVOKE Str_length, lblPtr
+    mov  ebx, PANEL_W
+    sub  ebx, eax
+    shr  ebx, 1                         ; EBX = 左邊空白
+    mov  eax, esi
+    mov  dh, al
+    mov  eax, SIDE_X
+    add  eax, ebx
+    mov  dl, al
+    call GotoxyO
+    mov  eax, LABEL_COLOR
+    call SetTextColor
+    mov  edx, lblPtr
     call WriteString
-    mov  eax, score
+
+    ; ===== 數字置中 =====
+    INVOKE DigitCount, val
+    mov  ebx, PANEL_W
+    sub  ebx, eax
+    shr  ebx, 1
+    mov  eax, esi
+    inc  eax
+    mov  dh, al
+    mov  eax, SIDE_X
+    add  eax, ebx
+    mov  dl, al
+    call GotoxyO
+    mov  eax, PANEL_COLOR
+    call SetTextColor
+    mov  eax, val
     call WriteDec
-    mov  edx, OFFSET msgSteps
-    call WriteString
-    mov  eax, stepCount
-    call WriteDec
-    INVOKE WriteSpaces, 8               ; 蓋掉上一局比較長的數字
+
+    mov  eax, PAGE_COLOR
+    call SetTextColor
     ret
-DrawHeader ENDP
+DrawPanel ENDP
 
 ; ------------------------------------------------------------
 ; DrawTile
@@ -739,10 +947,10 @@ DrawTile PROC USES eax ebx ecx edx, idx:DWORD
     shr  ebx, 2                         ; EBX = 列 = idx / 4
     and  eax, BOARD_SIZE - 1            ; EAX = 行 = idx % 4
 
-    imul eax, eax, TILE_W + GAP         ; x = BOARD_X + GAP + 行 * (TILE_W + GAP)
-    add  eax, BOARD_X + GAP
-    imul ebx, ebx, TILE_H + GAP         ; y = BOARD_Y + GAP + 列 * (TILE_H + GAP)
-    add  ebx, BOARD_Y + GAP
+    imul eax, eax, TILE_W + GAP_X       ; x = BOARD_X + GAP_X + 行 * (TILE_W + GAP_X)
+    add  eax, BOARD_X + GAP_X
+    imul ebx, ebx, TILE_H + GAP_Y       ; y = BOARD_Y + GAP_Y + 列 * (TILE_H + GAP_Y)
+    add  ebx, BOARD_Y + GAP_Y
 
     mov  ecx, idx
     mov  edx, board[ecx*4]
@@ -752,13 +960,19 @@ DrawTile ENDP
 
 ; ------------------------------------------------------------
 ; DrawTileAt
-; 在畫面 (x, y) 畫一個 TILE_W x TILE_H 的方塊，數字置中在中間那列
+; 在畫面 (x, y) 畫一個方塊，光源在左上，所以陰影在右邊和下面：
+;
+;   FFFFFFFFSS     F = 正面（數字在中間那列）
+;   FFFF2FFFSS     S = 陰影（比正面深的顏色）
+;   FFFFFFFFSS
+;   SSSSSSSSSS
+;
 ; 輸入：x、y = 左上角座標，val = 數值（0 = 空格）
 ; 之後做動畫時，直接用這個在任意位置畫方塊
 ; ------------------------------------------------------------
-DrawTileAt PROC USES eax ebx ecx edx, x:DWORD, y:DWORD, val:DWORD
-    INVOKE GetTileColor, val
-    call SetTextColor
+DrawTileAt PROC USES eax ebx ecx edx esi, x:DWORD, y:DWORD, val:DWORD
+    INVOKE TileColorIndex, val
+    mov  esi, eax                       ; ESI = 顏色表索引
 
     mov  ecx, 0                         ; ECX = 方塊內第幾列
 DT_Row:
@@ -767,16 +981,29 @@ DT_Row:
     mov  dh, al
     mov  eax, x
     mov  dl, al
-    call Gotoxy
+    call GotoxyO
 
-    cmp  ecx, TILE_H / 2                ; 中間那列才印數字
-    jne  DT_Blank
+    ; ===== 最後一列：整列都是陰影 =====
+    cmp  ecx, TILE_H - 1
+    jne  DT_Face
+    movzx eax, tileEdge[esi]
+    call SetTextColor
+    INVOKE WriteSpaces, TILE_W
+    jmp  DT_Next
+
+    ; ===== 其他列：正面 + 右側陰影 =====
+DT_Face:
+    movzx eax, tileFace[esi]
+    call SetTextColor
+
+    cmp  ecx, (TILE_H - 1) / 2          ; 正面的中間那列才印數字
+    jne  DT_FaceBlank
     cmp  val, 0
-    je   DT_Blank
+    je   DT_FaceBlank
 
-    ; ===== 數字置中：左邊空白 = (寬度 - 位數) / 2，右邊補滿 =====
+    ; 數字在正面置中：左邊空白 = (正面寬 - 位數) / 2，右邊補滿
     INVOKE DigitCount, val
-    mov  ebx, TILE_W
+    mov  ebx, FACE_W
     sub  ebx, eax                       ; EBX = 總空白
     mov  edx, ebx
     shr  edx, 1                         ; EDX = 左邊空白
@@ -785,39 +1012,42 @@ DT_Row:
     mov  eax, val
     call WriteDec
     INVOKE WriteSpaces, ebx
-    jmp  DT_Next
+    jmp  DT_Shadow
 
-DT_Blank:
-    INVOKE WriteSpaces, TILE_W
+DT_FaceBlank:
+    INVOKE WriteSpaces, FACE_W
+
+DT_Shadow:
+    movzx eax, tileEdge[esi]
+    call SetTextColor
+    INVOKE WriteSpaces, SHADOW_W
 
 DT_Next:
     inc  ecx
     cmp  ecx, TILE_H
     jb   DT_Row
 
-    mov  eax, NORMAL_COLOR
+    mov  eax, PAGE_COLOR
     call SetTextColor
     ret
 DrawTileAt ENDP
 
 ; ------------------------------------------------------------
-; GetTileColor
+; TileColorIndex
 ; 輸入：val = 方塊數值
-; 回傳：EAX = 顏色（查 tileColors，索引 = 2 的次方數）
+; 回傳：EAX = 顏色表索引（= 2 的次方數，空格是 0）
 ; ------------------------------------------------------------
-GetTileColor PROC USES ecx, val:DWORD
-    mov  ecx, 0
+TileColorIndex PROC, val:DWORD
     mov  eax, val
     cmp  eax, 0
-    je   GTC_Lookup                     ; 空格用索引 0
-    bsf  ecx, eax                       ; 2 的次方數：2->1, 4->2, 2048->11
-    cmp  ecx, TILE_COLOR_MAX
-    jbe  GTC_Lookup
-    mov  ecx, TILE_COLOR_MAX            ; 4096 以上都用同一個顏色
-GTC_Lookup:
-    movzx eax, tileColors[ecx]
+    je   TCI_Done                       ; 空格用索引 0
+    bsf  eax, eax                       ; 2 的次方數：2->1, 4->2, 2048->11
+    cmp  eax, TILE_COLOR_MAX
+    jbe  TCI_Done
+    mov  eax, TILE_COLOR_MAX            ; 4096 以上都用同一個顏色
+TCI_Done:
     ret
-GetTileColor ENDP
+TileColorIndex ENDP
 
 ; ------------------------------------------------------------
 ; DigitCount
@@ -856,28 +1086,44 @@ WriteSpaces ENDP
 
 ; ------------------------------------------------------------
 ; ShowMessage
-; 在指定列先清空，再印出訊息（msgPtr = 0 時只清空）
+; 在指定那一列、整個版面寬度內置中印出訊息（msgPtr = 0 時只清空）
 ; ------------------------------------------------------------
-ShowMessage PROC USES eax edx, msgPtr:DWORD, row:DWORD
-    mov  eax, NORMAL_COLOR
+ShowMessage PROC, msgPtr:DWORD, row:DWORD
+    INVOKE ShowText, msgPtr, 0, row, SCREEN_W
+    ret
+ShowMessage ENDP
+
+; ------------------------------------------------------------
+; ShowText
+; 先清空 [x, x + areaW) 這一段，再把文字置中印在裡面（msgPtr = 0 時只清空）
+; ------------------------------------------------------------
+ShowText PROC USES eax ebx edx, msgPtr:DWORD, x:DWORD, row:DWORD, areaW:DWORD
+    mov  eax, PAGE_COLOR
     call SetTextColor
 
     mov  eax, row
     mov  dh, al
-    mov  dl, BOARD_X
-    call Gotoxy
-    INVOKE WriteSpaces, MSG_WIDTH
+    mov  eax, x
+    mov  dl, al
+    call GotoxyO
+    INVOKE WriteSpaces, areaW
 
     cmp  msgPtr, 0
-    je   SM_Done
+    je   ST_Done
+    INVOKE Str_length, msgPtr
+    mov  ebx, areaW
+    sub  ebx, eax
+    shr  ebx, 1                         ; 左邊空白，讓文字置中
     mov  eax, row
     mov  dh, al
-    mov  dl, BOARD_X
-    call Gotoxy
+    mov  eax, x
+    add  eax, ebx
+    mov  dl, al
+    call GotoxyO
     mov  edx, msgPtr
     call WriteString
-SM_Done:
+ST_Done:
     ret
-ShowMessage ENDP
+ShowText ENDP
 
 END main
