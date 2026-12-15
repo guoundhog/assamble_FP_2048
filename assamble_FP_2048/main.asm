@@ -1,8 +1,8 @@
 ; ============================================================
 ; 2048 - 組合語言期末專題
 ; 目前進度：遊戲本體完成（移動合併、隨機方塊、分數、勝負判斷、重新開始）
-;           畫面暫時用數字顯示
-; 下一步：正式繪製（DrawBoard）與動畫
+;           彩色棋盤畫面（DrawBoard）
+; 下一步：滑動與合併動畫
 ; --------代表區塊
 ; ********代表之後刪除
 ; ========代表小功能
@@ -27,6 +27,24 @@ STATE_PLAYING = 0                       ; 遊戲狀態：進行中
 STATE_WON     = 1                       ; 遊戲狀態：勝利
 STATE_LOST    = 2                       ; 遊戲狀態：失敗（不能再動）
 
+; ---------- 畫面配置（單位：字元） ----------
+TILE_W    = 8                           ; 方塊寬度
+TILE_H    = 3                           ; 方塊高度
+GAP       = 1                           ; 方塊之間的間隔
+BOARD_X   = 2                           ; 棋盤左上角 X
+BOARD_Y   = 3                           ; 棋盤左上角 Y
+BOARD_W   = BOARD_SIZE * (TILE_W + GAP) + GAP   ; 棋盤總寬 37
+BOARD_H   = BOARD_SIZE * (TILE_H + GAP) + GAP   ; 棋盤總高 17
+TITLE_Y   = 1                           ; 標題、分數那一列
+HELP_Y    = BOARD_Y + BOARD_H + 1       ; 操作說明那一列
+MSG_Y     = HELP_Y + 2                  ; 結束訊息那一列（下一列放提示）
+MSG_WIDTH = 50                          ; 清除訊息時要蓋掉的寬度
+
+; ---------- 顏色（SetTextColor 用：背景 * 16 + 文字） ----------
+NORMAL_COLOR = black * 16 + lightGray   ; 一般文字
+FRAME_COLOR  = gray * 16 + gray         ; 棋盤外框
+TITLE_COLOR  = black * 16 + yellow      ; 標題
+
 ; ---------- 程序宣告（給 INVOKE 用） ----------
 ClearBoard      PROTO
 GetCell         PROTO, idx:DWORD
@@ -43,11 +61,15 @@ CheckWin        PROTO
 GetCanMove      PROTO
 CheckState      PROTO
 InitGame        PROTO
-; ************************************************************
-; 暫時顯示用，做好 DrawBoard 後刪除
-DebugPrintBoard PROTO
-PrintScore      PROTO
-; ************************************************************
+InitScreen      PROTO
+DrawBoard       PROTO
+DrawHeader      PROTO
+DrawTile        PROTO, idx:DWORD
+DrawTileAt      PROTO, x:DWORD, y:DWORD, val:DWORD
+GetTileColor    PROTO, val:DWORD
+DigitCount      PROTO, val:DWORD
+WriteSpaces     PROTO, count:DWORD
+ShowMessage     PROTO, msgPtr:DWORD, row:DWORD
 
 
 .data
@@ -91,8 +113,25 @@ moveVal   DWORD MAX_MOVES DUP(0)        ; 移動的方塊原本的數值
 moveMerge BYTE  MAX_MOVES DUP(0)        ; 1 = 移到終點後與那格合併
 moveCount DWORD 0                       ; 這回合記錄了幾筆
 
-; ************************************************************
-; 暫時顯示用，做好 DrawBoard 後刪除：畫面訊息（英文避免主控台中文亂碼）
+; ---------- 方塊顏色表 ----------
+; 索引 = 2 的次方數：0 = 空格，1 = 2，2 = 4，...，11 = 2048，12 = 更大
+; 想換顏色直接改這張表就好
+tileColors BYTE black      * 16 + black      ; 空格
+           BYTE lightGray  * 16 + black      ; 2
+           BYTE white      * 16 + black      ; 4
+           BYTE brown      * 16 + white      ; 8
+           BYTE red        * 16 + white      ; 16
+           BYTE lightRed   * 16 + white      ; 32
+           BYTE magenta    * 16 + white      ; 64
+           BYTE yellow     * 16 + black      ; 128
+           BYTE green      * 16 + white      ; 256
+           BYTE cyan       * 16 + white      ; 512
+           BYTE lightBlue  * 16 + white      ; 1024
+           BYTE lightMagenta * 16 + white    ; 2048
+           BYTE blue       * 16 + yellow     ; 4096 以上
+TILE_COLOR_MAX = 12
+
+; ---------- 畫面文字（英文避免主控台中文亂碼） ----------
 msgTitle       BYTE "2048", 0
 msgInputPrompt BYTE "Arrow keys: move   R: restart   Q: quit", 0
 msgScore       BYTE "Score: ", 0
@@ -100,7 +139,6 @@ msgSteps       BYTE "   Moves: ", 0
 msgGameOver    BYTE "GAME OVER! There are no more moves!", 0
 msgWin         BYTE "CONGRATULATIONS! You reached 2048!", 0
 msgEndPrompt   BYTE "Press R to restart, or Q to quit:", 0
-; ************************************************************
 
 .code
 ; ------------------------------------------------------------
@@ -109,19 +147,11 @@ msgEndPrompt   BYTE "Press R to restart, or Q to quit:", 0
 main PROC
     call Randomize                      ; 亂數種子，整個程式只需要呼叫一次
     INVOKE InitGame
+    INVOKE InitScreen
 
 GameLoop:
-    ; ===== 畫面（暫時版，之後換成 DrawBoard） =====
-    call Clrscr
-    mov  edx, OFFSET msgTitle
-    call WriteString
-    call Crlf
-    mov  edx, OFFSET msgInputPrompt
-    call WriteString
-    call Crlf
-    call Crlf
-    INVOKE DebugPrintBoard
-    INVOKE PrintScore
+    ; ===== 畫面 =====
+    INVOKE DrawBoard
 
     ; ===== 讀取按鍵 =====
     INVOKE GetInput
@@ -130,6 +160,7 @@ GameLoop:
     cmp  eax, KEY_RESTART
     jne  DoMove
     INVOKE InitGame                     ; R：重新開始
+    INVOKE InitScreen
     jmp  GameLoop
 
     ; ===== 移動 =====
@@ -146,20 +177,14 @@ DoMove:
     je   GameLoop
 
     ; ===== 結束畫面：只接受 R / Q =====
-    call Clrscr
-    INVOKE DebugPrintBoard
-    INVOKE PrintScore
-    call Crlf
+    INVOKE DrawBoard                    ; 先畫出最後的盤面
     mov  edx, OFFSET msgWin
     cmp  gameState, STATE_WON
     je   ShowResult
     mov  edx, OFFSET msgGameOver
 ShowResult:
-    call WriteString
-    call Crlf
-    mov  edx, OFFSET msgEndPrompt
-    call WriteString
-    call Crlf
+    INVOKE ShowMessage, edx, MSG_Y
+    INVOKE ShowMessage, OFFSET msgEndPrompt, MSG_Y + 1
 WaitRestart:
     INVOKE GetInput
     cmp  eax, KEY_QUIT
@@ -167,9 +192,16 @@ WaitRestart:
     cmp  eax, KEY_RESTART
     jne  WaitRestart                    ; 方向鍵在結束畫面無效
     INVOKE InitGame
+    INVOKE InitScreen
     jmp  GameLoop
 
 GameEnd:
+    ; ===== 離開前把顏色和游標位置恢復正常 =====
+    mov  eax, NORMAL_COLOR
+    call SetTextColor
+    mov  dh, MSG_Y + 2
+    mov  dl, 0
+    call Gotoxy
     exit
 main ENDP
 
@@ -607,37 +639,83 @@ CS_Done:
     ret
 CheckState ENDP
 
-; ************************************************************
-; 暫時顯示用，做好 DrawBoard 後刪除
-; ************************************************************
+; ------------------------------------------------------------
+; InitScreen
+; 清空畫面，畫出不會變的部分：標題、棋盤外框、操作說明
+; 開局和重新開始時呼叫一次（每回合不重畫，畫面才不會閃）
+; ------------------------------------------------------------
+InitScreen PROC USES eax ecx edx
+    mov  eax, NORMAL_COLOR
+    call SetTextColor
+    call Clrscr
 
-; ------------------------------------------------------------
-; DebugPrintBoard：用數字印出 4x4 棋盤（之後被 DrawBoard 取代）
-; ------------------------------------------------------------
-DebugPrintBoard PROC USES eax ecx esi
-    mov  esi, 0
-    mov  ecx, BOARD_SIZE                ; 外層：4 列
-DP_Row:
-    push ecx
-    mov  ecx, BOARD_SIZE                ; 內層：4 行
-DP_Col:
-    mov  eax, board[esi*4]
-    call WriteDec
-    mov  al, 9                          ; Tab 對齊
-    call WriteChar
-    inc  esi
-    loop DP_Col
-    call Crlf
-    pop  ecx
-    loop DP_Row
+    ; ===== 標題 =====
+    mov  eax, TITLE_COLOR
+    call SetTextColor
+    mov  dh, TITLE_Y
+    mov  dl, BOARD_X
+    call Gotoxy
+    mov  edx, OFFSET msgTitle
+    call WriteString
+
+    ; ===== 棋盤外框：用外框色把整塊棋盤區域塗滿 =====
+    mov  eax, FRAME_COLOR
+    call SetTextColor
+    mov  ecx, 0
+IS_Row:
+    mov  eax, BOARD_Y
+    add  eax, ecx
+    mov  dh, al
+    mov  dl, BOARD_X
+    call Gotoxy
+    INVOKE WriteSpaces, BOARD_W
+    inc  ecx
+    cmp  ecx, BOARD_H
+    jb   IS_Row
+
+    ; ===== 操作說明 =====
+    mov  eax, NORMAL_COLOR
+    call SetTextColor
+    mov  dh, HELP_Y
+    mov  dl, BOARD_X
+    call Gotoxy
+    mov  edx, OFFSET msgInputPrompt
+    call WriteString
     ret
-DebugPrintBoard ENDP
+InitScreen ENDP
 
 ; ------------------------------------------------------------
-; PrintScore：印出分數與移動次數
+; DrawBoard
+; 每回合呼叫：更新分數、移動次數和 16 個方塊
 ; ------------------------------------------------------------
-PrintScore PROC USES eax edx
-    call Crlf
+DrawBoard PROC USES ecx edx
+    INVOKE DrawHeader
+
+    mov  ecx, 0
+DB_Loop:
+    INVOKE DrawTile, ecx
+    inc  ecx
+    cmp  ecx, CELL_COUNT
+    jb   DB_Loop
+
+    ; 游標移到棋盤下方，不要停在方塊上
+    mov  dh, MSG_Y + 2
+    mov  dl, 0
+    call Gotoxy
+    ret
+DrawBoard ENDP
+
+; ------------------------------------------------------------
+; DrawHeader
+; 在標題右邊印出分數與移動次數
+; ------------------------------------------------------------
+DrawHeader PROC USES eax edx
+    mov  eax, NORMAL_COLOR
+    call SetTextColor
+    mov  dh, TITLE_Y
+    mov  dl, BOARD_X + 10
+    call Gotoxy
+
     mov  edx, OFFSET msgScore
     call WriteString
     mov  eax, score
@@ -646,9 +724,160 @@ PrintScore PROC USES eax edx
     call WriteString
     mov  eax, stepCount
     call WriteDec
-    call Crlf
+    INVOKE WriteSpaces, 8               ; 蓋掉上一局比較長的數字
     ret
-PrintScore ENDP
-; ************************************************************
+DrawHeader ENDP
+
+; ------------------------------------------------------------
+; DrawTile
+; 依棋盤索引算出畫面位置，畫出該格方塊
+; 輸入：idx = 棋盤索引 (0..15)
+; ------------------------------------------------------------
+DrawTile PROC USES eax ebx ecx edx, idx:DWORD
+    mov  eax, idx
+    mov  ebx, eax
+    shr  ebx, 2                         ; EBX = 列 = idx / 4
+    and  eax, BOARD_SIZE - 1            ; EAX = 行 = idx % 4
+
+    imul eax, eax, TILE_W + GAP         ; x = BOARD_X + GAP + 行 * (TILE_W + GAP)
+    add  eax, BOARD_X + GAP
+    imul ebx, ebx, TILE_H + GAP         ; y = BOARD_Y + GAP + 列 * (TILE_H + GAP)
+    add  ebx, BOARD_Y + GAP
+
+    mov  ecx, idx
+    mov  edx, board[ecx*4]
+    INVOKE DrawTileAt, eax, ebx, edx
+    ret
+DrawTile ENDP
+
+; ------------------------------------------------------------
+; DrawTileAt
+; 在畫面 (x, y) 畫一個 TILE_W x TILE_H 的方塊，數字置中在中間那列
+; 輸入：x、y = 左上角座標，val = 數值（0 = 空格）
+; 之後做動畫時，直接用這個在任意位置畫方塊
+; ------------------------------------------------------------
+DrawTileAt PROC USES eax ebx ecx edx, x:DWORD, y:DWORD, val:DWORD
+    INVOKE GetTileColor, val
+    call SetTextColor
+
+    mov  ecx, 0                         ; ECX = 方塊內第幾列
+DT_Row:
+    mov  eax, y
+    add  eax, ecx
+    mov  dh, al
+    mov  eax, x
+    mov  dl, al
+    call Gotoxy
+
+    cmp  ecx, TILE_H / 2                ; 中間那列才印數字
+    jne  DT_Blank
+    cmp  val, 0
+    je   DT_Blank
+
+    ; ===== 數字置中：左邊空白 = (寬度 - 位數) / 2，右邊補滿 =====
+    INVOKE DigitCount, val
+    mov  ebx, TILE_W
+    sub  ebx, eax                       ; EBX = 總空白
+    mov  edx, ebx
+    shr  edx, 1                         ; EDX = 左邊空白
+    sub  ebx, edx                       ; EBX = 右邊空白
+    INVOKE WriteSpaces, edx
+    mov  eax, val
+    call WriteDec
+    INVOKE WriteSpaces, ebx
+    jmp  DT_Next
+
+DT_Blank:
+    INVOKE WriteSpaces, TILE_W
+
+DT_Next:
+    inc  ecx
+    cmp  ecx, TILE_H
+    jb   DT_Row
+
+    mov  eax, NORMAL_COLOR
+    call SetTextColor
+    ret
+DrawTileAt ENDP
+
+; ------------------------------------------------------------
+; GetTileColor
+; 輸入：val = 方塊數值
+; 回傳：EAX = 顏色（查 tileColors，索引 = 2 的次方數）
+; ------------------------------------------------------------
+GetTileColor PROC USES ecx, val:DWORD
+    mov  ecx, 0
+    mov  eax, val
+    cmp  eax, 0
+    je   GTC_Lookup                     ; 空格用索引 0
+    bsf  ecx, eax                       ; 2 的次方數：2->1, 4->2, 2048->11
+    cmp  ecx, TILE_COLOR_MAX
+    jbe  GTC_Lookup
+    mov  ecx, TILE_COLOR_MAX            ; 4096 以上都用同一個顏色
+GTC_Lookup:
+    movzx eax, tileColors[ecx]
+    ret
+GetTileColor ENDP
+
+; ------------------------------------------------------------
+; DigitCount
+; 輸入：val = 數字
+; 回傳：EAX = 十進位位數（置中用）
+; ------------------------------------------------------------
+DigitCount PROC USES ebx ecx edx, val:DWORD
+    mov  eax, val
+    mov  ebx, 10
+    mov  ecx, 0
+DC_Loop:
+    mov  edx, 0
+    div  ebx
+    inc  ecx
+    cmp  eax, 0
+    jne  DC_Loop
+    mov  eax, ecx
+    ret
+DigitCount ENDP
+
+; ------------------------------------------------------------
+; WriteSpaces
+; 用目前的顏色印出 count 個空白（拿來塗色塊或清除文字）
+; ------------------------------------------------------------
+WriteSpaces PROC USES eax ecx, count:DWORD
+    mov  ecx, count
+    cmp  ecx, 0
+    je   WS_Done
+WS_Loop:
+    mov  al, ' '
+    call WriteChar
+    loop WS_Loop
+WS_Done:
+    ret
+WriteSpaces ENDP
+
+; ------------------------------------------------------------
+; ShowMessage
+; 在指定列先清空，再印出訊息（msgPtr = 0 時只清空）
+; ------------------------------------------------------------
+ShowMessage PROC USES eax edx, msgPtr:DWORD, row:DWORD
+    mov  eax, NORMAL_COLOR
+    call SetTextColor
+
+    mov  eax, row
+    mov  dh, al
+    mov  dl, BOARD_X
+    call Gotoxy
+    INVOKE WriteSpaces, MSG_WIDTH
+
+    cmp  msgPtr, 0
+    je   SM_Done
+    mov  eax, row
+    mov  dh, al
+    mov  dl, BOARD_X
+    call Gotoxy
+    mov  edx, msgPtr
+    call WriteString
+SM_Done:
+    ret
+ShowMessage ENDP
 
 END main
