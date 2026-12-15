@@ -40,7 +40,7 @@ MoveTiles       PROTO, dir:DWORD
 SlideLine       PROTO, dir:DWORD, lineNo:DWORD
 AddMove         PROTO, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
 CheckWin        PROTO
-CanMove         PROTO
+GetCanMove      PROTO
 CheckState      PROTO
 InitGame        PROTO
 ; ************************************************************
@@ -97,9 +97,9 @@ msgTitle       BYTE "2048", 0
 msgInputPrompt BYTE "Arrow keys: move   R: restart   Q: quit", 0
 msgScore       BYTE "Score: ", 0
 msgSteps       BYTE "   Moves: ", 0
-msgWin         BYTE "*** YOU WIN! ***", 0
-msgLose        BYTE "*** GAME OVER ***", 0
-msgAgain       BYTE "Press R to restart or Q to quit", 0
+msgGameOver    BYTE "GAME OVER! There are no more moves!", 0
+msgWin         BYTE "CONGRATULATIONS! You reached 2048!", 0
+msgEndPrompt   BYTE "Press R to restart, or Q to quit:", 0
 ; ************************************************************
 
 .code
@@ -153,11 +153,11 @@ DoMove:
     mov  edx, OFFSET msgWin
     cmp  gameState, STATE_WON
     je   ShowResult
-    mov  edx, OFFSET msgLose
+    mov  edx, OFFSET msgGameOver
 ShowResult:
     call WriteString
     call Crlf
-    mov  edx, OFFSET msgAgain
+    mov  edx, OFFSET msgEndPrompt
     call WriteString
     call Crlf
 WaitRestart:
@@ -241,7 +241,7 @@ RCToIndex ENDP
 
 ; ------------------------------------------------------------
 ; CountEmpty
-; 回傳：EAX = 空格數量（之後 SpawnTile、CanMove 會用到）
+; 回傳：EAX = 空格數量（RandomSetCell、CheckState 會用到）
 ; ------------------------------------------------------------
 CountEmpty PROC USES ecx esi
     mov  eax, 0
@@ -538,47 +538,45 @@ CW_Yes:
 CheckWin ENDP
 
 ; ------------------------------------------------------------
-; CanMove
-; 回傳：EAX = 1 還能移動，0 不能動了
-; 判斷：有空格就能動；沒有空格時，只要有左右或上下相鄰的
-;       兩格數字相同，就還能合併
+; GetCanMove
+; 回傳：EAX = 1 表示能動，0表示不能動
+; 有水平／垂直相鄰的相同數字即可移動
+; （只檢查相鄰格，空格由 CheckState 先用 CountEmpty 判斷）
 ; ------------------------------------------------------------
-CanMove PROC USES ebx ecx edx esi
-    ; ===== 有空格就能動 =====
-    INVOKE CountEmpty
-    cmp  eax, 0
-    jne  CM_Yes
-
-    ; ===== 檢查每一格跟右邊、下面那格 =====
+GetCanMove PROC USES ebx esi
     mov  esi, 0
-CM_Loop:
-    mov  edx, board[esi*4]              ; EDX = 目前這格
-
-    ; 右邊：同一列才比（行 = esi AND 3，第 3 行沒有右邊）
+GCM_Loop:
+    mov  eax, board[esi*4]
+    ; 檢查右側相鄰格（不可跨列）
     mov  ebx, esi
-    and  ebx, 3
-    cmp  ebx, 3
-    je   CM_Down
-    cmp  edx, board[esi*4+4]
-    je   CM_Yes
+    and  ebx, BOARD_SIZE-1
+    cmp  ebx, BOARD_SIZE-1
+    je   GCM_CheckDown
+    mov  ebx, esi
+    inc  ebx
+    cmp  eax, board[ebx*4]
+    je   GCM_Yes
 
-CM_Down:
-    ; 下面：最後一列（索引 12..15）沒有下面
-    cmp  esi, 12
-    jae  CM_Next
-    cmp  edx, board[esi*4+16]
-    je   CM_Yes
+GCM_CheckDown:
+    ; 檢查下方相鄰格（不可超出棋盤）
+    cmp  esi, CELL_COUNT-BOARD_SIZE
+    jae  GCM_Next
+    mov  ebx, esi
+    add  ebx, BOARD_SIZE
+    cmp  eax, board[ebx*4]
+    je   GCM_Yes
 
-CM_Next:
+GCM_Next:
     inc  esi
     cmp  esi, CELL_COUNT
-    jb   CM_Loop
+    jb   GCM_Loop
+
     mov  eax, 0
     ret
-CM_Yes:
+GCM_Yes:
     mov  eax, 1
     ret
-CanMove ENDP
+GetCanMove ENDP
 
 ; ------------------------------------------------------------
 ; CheckState
@@ -590,9 +588,13 @@ CheckState PROC
     INVOKE CheckWin
     cmp  eax, 1
     je   CS_Won
-    INVOKE CanMove
+    INVOKE CountEmpty
+    cmp  eax, 0
+    jne  CS_Playing                     ; 還有空格，遊戲沒結束
+    INVOKE GetCanMove
     cmp  eax, 0
     je   CS_Lost
+CS_Playing:
     mov  eax, STATE_PLAYING
     jmp  CS_Done
 CS_Won:
