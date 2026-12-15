@@ -2,7 +2,7 @@
 ; 2048 - 組合語言期末專題
 ; 目前進度：遊戲本體完成（移動合併、隨機方塊、分數、勝負判斷、重新開始）
 ;           遊戲畫面：左邊棋盤、右邊大標題與 SCORE/BEST/MOVES 面板、立體方塊
-; 下一步：滑動與合併動畫
+;           動畫：滑動、合併彈跳、新方塊出現
 ; --------代表區塊
 ; ********代表之後刪除
 ; ========代表小功能
@@ -66,6 +66,13 @@ SCREEN_W  = SIDE_X + SIDE_W + MARGIN    ; 版面總寬 88
 MSG_Y     = BOARD_Y + BOARD_H + 1       ; 結束訊息在棋盤下方（下一列放提示）
 SCREEN_H  = MSG_Y + 2                   ; 版面總高 25
 
+; ---------- 動畫 ----------
+ANIM_FRAMES  = 3                        ; 滑動分幾格畫完
+ANIM_DELAY   = 10                       ; 滑動每格停幾毫秒
+POP_DELAY    = 70                       ; 合併彈跳放大停幾毫秒
+SPAWN_DELAY  = 25                       ; 新方塊每個階段停幾毫秒
+MAX_SPACES   = 100                      ; WriteSpaces 一次最多印幾個空白
+
 ; ---------- 顏色（背景 * 16 + 文字），不用黑底 ----------
 PAGE_COLOR   = lightGray * 16 + black   ; 整個視窗的底色
 FRAME_COLOR  = gray * 16 + gray         ; 棋盤外框
@@ -94,7 +101,14 @@ DrawTitle       PROTO
 DrawBoard       PROTO
 DrawPanel       PROTO, slot:DWORD, lblPtr:DWORD, val:DWORD
 DrawTile        PROTO, idx:DWORD
-DrawTileAt      PROTO, x:DWORD, y:DWORD, val:DWORD
+DrawSlot        PROTO, idx:DWORD, val:DWORD
+DrawBox         PROTO, x:DWORD, y:DWORD, w:DWORD, h:DWORD, val:DWORD
+TileXY          PROTO, idx:DWORD
+EraseRect       PROTO, x:DWORD, y:DWORD, w:DWORD, h:DWORD
+Lerp            PROTO, a:DWORD, b:DWORD, t:DWORD
+AnimateSlide    PROTO
+AnimatePop      PROTO
+AnimateSpawn    PROTO
 TileColorIndex  PROTO, val:DWORD
 DigitCount      PROTO, val:DWORD
 WriteSpaces     PROTO, count:DWORD
@@ -120,6 +134,18 @@ moved     BYTE  0                       ; 這回合是否有方塊移動（1 = �
 gameState BYTE  STATE_PLAYING           ; 遊戲狀態，由 CheckState 設定
 stepCount DWORD 0                       ; 移動次數（只算有方塊真的移動的回合）
 bestScore DWORD 0                       ; 最高分（重新開始不會清掉，關掉程式才會）
+lastSpawn DWORD 0                       ; 最後一次產生新方塊的位置（動畫用）
+
+; ---------- 滑動動畫用的暫存 ----------
+srcFlag   BYTE  CELL_COUNT DUP(0)       ; 1 = 這格是某個移動的起點（動畫中畫成空格）
+animFromX BYTE  MAX_MOVES DUP(0)        ; 每筆移動的起點、終點、上一格位置（畫面座標）
+animFromY BYTE  MAX_MOVES DUP(0)
+animToX   BYTE  MAX_MOVES DUP(0)
+animToY   BYTE  MAX_MOVES DUP(0)
+animPrevX BYTE  MAX_MOVES DUP(0)
+animPrevY BYTE  MAX_MOVES DUP(0)
+
+spacesBuf BYTE  MAX_SPACES DUP(' '), 0  ; WriteSpaces 用：從尾巴往前取 n 個空白
 
 ; ---------- 方向索引表 ----------
 ; 每個方向 4 條線，每條線 4 格，共 16 個索引
@@ -156,7 +182,7 @@ moveCount DWORD 0                       ; 這回合記錄了幾筆
 ; 顏色不夠 12 種，大數字重複用色組，改用不同的數字顏色區分
 ;
 ; tileFace = 正面（背景 * 16 + 數字顏色），tileEdge = 陰影
-tileFace BYTE lightGray    * 16 + lightGray  ; 空格
+tileFace BYTE black        * 16 + black      ; 空格
          BYTE white        * 16 + black      ; 2
          BYTE yellow       * 16 + black      ; 4
          BYTE lightRed     * 16 + white      ; 8
@@ -169,7 +195,7 @@ tileFace BYTE lightGray    * 16 + lightGray  ; 空格
          BYTE lightMagenta * 16 + yellow     ; 1024
          BYTE lightBlue    * 16 + yellow     ; 2048
          BYTE lightGreen   * 16 + blue       ; 4096 以上
-tileEdge BYTE lightGray    * 16              ; 空格（平的，不做陰影）
+tileEdge BYTE black        * 16              ; 空格（平的，不做陰影）
          BYTE lightGray    * 16              ; 2
          BYTE brown        * 16              ; 4
          BYTE red          * 16              ; 8
@@ -247,7 +273,13 @@ DoMove:
     jbe  SkipBest
     mov  bestScore, eax
 SkipBest:
+
+    ; ===== 動畫：滑動 -> 新盤面 -> 合併彈跳 -> 新方塊出現 =====
+    INVOKE AnimateSlide
+    INVOKE DrawBoard
+    INVOKE AnimatePop
     INVOKE RandomSetCell
+    INVOKE AnimateSpawn
 
     ; ===== 檢查勝負 =====
     INVOKE CheckState
@@ -412,6 +444,7 @@ RS_NextCell:
     mov eax, ebx
     call RandomRange
     mov esi, DWORD PTR [edi+eax*4]      ; 取出棋盤索引
+    mov lastSpawn, esi                  ; 記下位置，給新方塊動畫用
 
     ; 決定放 2 還是 4：RandomRange(10) 得到 0..9，只有 0 放 4
     mov eax, 10
@@ -937,45 +970,72 @@ DPN_Fill:
 DrawPanel ENDP
 
 ; ------------------------------------------------------------
-; DrawTile
-; 依棋盤索引算出畫面位置，畫出該格方塊
+; TileXY
 ; 輸入：idx = 棋盤索引 (0..15)
+; 回傳：EAX = 方塊左上角 x，EDX = 方塊左上角 y
 ; ------------------------------------------------------------
-DrawTile PROC USES eax ebx ecx edx, idx:DWORD
+TileXY PROC, idx:DWORD
     mov  eax, idx
-    mov  ebx, eax
-    shr  ebx, 2                         ; EBX = 列 = idx / 4
+    mov  edx, eax
+    shr  edx, 2                         ; EDX = 列 = idx / 4
     and  eax, BOARD_SIZE - 1            ; EAX = 行 = idx % 4
-
     imul eax, eax, TILE_W + GAP_X       ; x = BOARD_X + GAP_X + 行 * (TILE_W + GAP_X)
     add  eax, BOARD_X + GAP_X
-    imul ebx, ebx, TILE_H + GAP_Y       ; y = BOARD_Y + GAP_Y + 列 * (TILE_H + GAP_Y)
-    add  ebx, BOARD_Y + GAP_Y
+    imul edx, edx, TILE_H + GAP_Y       ; y = BOARD_Y + GAP_Y + 列 * (TILE_H + GAP_Y)
+    add  edx, BOARD_Y + GAP_Y
+    ret
+TileXY ENDP
 
+; ------------------------------------------------------------
+; DrawTile
+; 畫出棋盤上第 idx 格目前的方塊
+; ------------------------------------------------------------
+DrawTile PROC USES ecx, idx:DWORD
     mov  ecx, idx
-    mov  edx, board[ecx*4]
-    INVOKE DrawTileAt, eax, ebx, edx
+    INVOKE DrawSlot, idx, board[ecx*4]
     ret
 DrawTile ENDP
 
 ; ------------------------------------------------------------
-; DrawTileAt
-; 在畫面 (x, y) 畫一個方塊，光源在左上，所以陰影在右邊和下面：
+; DrawSlot
+; 在第 idx 格的位置畫一個數值為 val 的方塊（val = 0 畫空格）
+; 動畫時用來畫「舊盤面」或「先空著」的格子
+; ------------------------------------------------------------
+DrawSlot PROC USES eax edx, idx:DWORD, val:DWORD
+    INVOKE TileXY, idx
+    INVOKE DrawBox, eax, edx, TILE_W, TILE_H, val
+    ret
+DrawSlot ENDP
+
+; ------------------------------------------------------------
+; DrawBox
+; 在畫面 (x, y) 畫一個 w x h 的方塊，光源在左上，所以陰影在右邊和下面：
 ;
-;   FFFFFFFFSS     F = 正面（數字在中間那列）
-;   FFFF2FFFSS     S = 陰影（比正面深的顏色）
-;   FFFFFFFFSS
+;   FFFFFFFFFS     F = 正面（數字在正面的中間那列）
+;   FFFF2FFFFS     S = 陰影（比正面深的顏色）
+;   FFFFFFFFFS
 ;   SSSSSSSSSS
 ;
-; 輸入：x、y = 左上角座標，val = 數值（0 = 空格）
-; 之後做動畫時，直接用這個在任意位置畫方塊
+; 一般方塊用 TILE_W x TILE_H；動畫時用不同大小畫放大、縮小的方塊
+; 輸入：x、y = 左上角座標，w、h = 寬高，val = 數值（0 = 空格）
 ; ------------------------------------------------------------
-DrawTileAt PROC USES eax ebx ecx edx esi, x:DWORD, y:DWORD, val:DWORD
+DrawBox PROC USES eax ebx ecx edx esi edi, x:DWORD, y:DWORD, w:DWORD, h:DWORD, val:DWORD
+    LOCAL faceW:DWORD, lastRow:DWORD
+
     INVOKE TileColorIndex, val
     mov  esi, eax                       ; ESI = 顏色表索引
 
+    mov  eax, w
+    sub  eax, SHADOW_W
+    mov  faceW, eax                     ; 正面寬度
+    mov  eax, h
+    dec  eax
+    mov  lastRow, eax                   ; 最後一列 = 陰影
+    shr  eax, 1
+    mov  edi, eax                       ; EDI = 印數字的那一列 = (h - 1) / 2
+
     mov  ecx, 0                         ; ECX = 方塊內第幾列
-DT_Row:
+DBX_Row:
     mov  eax, y
     add  eax, ecx
     mov  dh, al
@@ -984,26 +1044,28 @@ DT_Row:
     call GotoxyO
 
     ; ===== 最後一列：整列都是陰影 =====
-    cmp  ecx, TILE_H - 1
-    jne  DT_Face
+    cmp  ecx, lastRow
+    jne  DBX_Face
     movzx eax, tileEdge[esi]
     call SetTextColor
-    INVOKE WriteSpaces, TILE_W
-    jmp  DT_Next
+    INVOKE WriteSpaces, w
+    jmp  DBX_Next
 
     ; ===== 其他列：正面 + 右側陰影 =====
-DT_Face:
+DBX_Face:
     movzx eax, tileFace[esi]
     call SetTextColor
 
-    cmp  ecx, (TILE_H - 1) / 2          ; 正面的中間那列才印數字
-    jne  DT_FaceBlank
+    cmp  ecx, edi                       ; 正面的中間那列才印數字
+    jne  DBX_FaceBlank
     cmp  val, 0
-    je   DT_FaceBlank
+    je   DBX_FaceBlank
 
     ; 數字在正面置中：左邊空白 = (正面寬 - 位數) / 2，右邊補滿
     INVOKE DigitCount, val
-    mov  ebx, FACE_W
+    cmp  eax, faceW
+    ja   DBX_FaceBlank                  ; 方塊太小放不下數字就不印
+    mov  ebx, faceW
     sub  ebx, eax                       ; EBX = 總空白
     mov  edx, ebx
     shr  edx, 1                         ; EDX = 左邊空白
@@ -1012,25 +1074,242 @@ DT_Face:
     mov  eax, val
     call WriteDec
     INVOKE WriteSpaces, ebx
-    jmp  DT_Shadow
+    jmp  DBX_Shadow
 
-DT_FaceBlank:
-    INVOKE WriteSpaces, FACE_W
+DBX_FaceBlank:
+    INVOKE WriteSpaces, faceW
 
-DT_Shadow:
+DBX_Shadow:
     movzx eax, tileEdge[esi]
     call SetTextColor
     INVOKE WriteSpaces, SHADOW_W
 
-DT_Next:
+DBX_Next:
     inc  ecx
-    cmp  ecx, TILE_H
-    jb   DT_Row
+    cmp  ecx, h
+    jb   DBX_Row
 
     mov  eax, PAGE_COLOR
     call SetTextColor
     ret
-DrawTileAt ENDP
+DrawBox ENDP
+
+; ------------------------------------------------------------
+; EraseRect
+; 用棋盤外框色把一塊矩形塗掉（動畫時清掉方塊上一格的位置）
+; ------------------------------------------------------------
+EraseRect PROC USES eax ecx edx, x:DWORD, y:DWORD, w:DWORD, h:DWORD
+    mov  eax, FRAME_COLOR
+    call SetTextColor
+    mov  ecx, 0
+ER_Row:
+    mov  eax, y
+    add  eax, ecx
+    mov  dh, al
+    mov  eax, x
+    mov  dl, al
+    call GotoxyO
+    INVOKE WriteSpaces, w
+    inc  ecx
+    cmp  ecx, h
+    jb   ER_Row
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+EraseRect ENDP
+
+; ------------------------------------------------------------
+; Lerp
+; 線性內插：回傳 EAX = a + (b - a) * t / ANIM_FRAMES
+; 用來算滑動動畫第 t 格時方塊的位置（可以是往左或往上，所以用有號除法）
+; ------------------------------------------------------------
+Lerp PROC USES ecx edx, a:DWORD, b:DWORD, t:DWORD
+    mov  eax, b
+    sub  eax, a
+    imul eax, t
+    cdq
+    mov  ecx, ANIM_FRAMES
+    idiv ecx
+    add  eax, a
+    ret
+Lerp ENDP
+
+; ------------------------------------------------------------
+; AnimateSlide
+; 滑動動畫：照移動紀錄，把每個方塊分 ANIM_FRAMES 格從起點畫到終點
+; 每一格的步驟：
+;   1. 把移動中的方塊上一格的位置塗掉
+;   2. 重畫底下的格子（沒動的方塊畫舊數值，起點畫成空格）
+;   3. 在新位置畫移動中的方塊
+; 呼叫時機：MoveTiles 之後、DrawBoard 之前
+; ------------------------------------------------------------
+AnimateSlide PROC USES eax ebx ecx edx esi
+    LOCAL frame:DWORD
+
+    cmp  moveCount, 0
+    je   AS_Done
+
+    ; ===== 準備：標記起點，算出每筆移動的起點、終點座標 =====
+    mov  ecx, 0
+AS_ClearFlag:
+    mov  srcFlag[ecx], 0
+    inc  ecx
+    cmp  ecx, CELL_COUNT
+    jb   AS_ClearFlag
+
+    mov  ebx, 0                         ; EBX = 第幾筆移動
+AS_Prep:
+    movzx ecx, moveFrom[ebx]
+    mov  srcFlag[ecx], 1
+    INVOKE TileXY, ecx
+    mov  animFromX[ebx], al
+    mov  animFromY[ebx], dl
+    mov  animPrevX[ebx], al
+    mov  animPrevY[ebx], dl
+    movzx ecx, moveTo[ebx]
+    INVOKE TileXY, ecx
+    mov  animToX[ebx], al
+    mov  animToY[ebx], dl
+    inc  ebx
+    cmp  ebx, moveCount
+    jb   AS_Prep
+
+    ; ===== 逐格播放 =====
+    mov  frame, 1
+AS_Frame:
+    ; 1. 塗掉上一格的位置
+    mov  ebx, 0
+AS_Erase:
+    movzx eax, animPrevX[ebx]
+    movzx edx, animPrevY[ebx]
+    INVOKE EraseRect, eax, edx, TILE_W, TILE_H
+    inc  ebx
+    cmp  ebx, moveCount
+    jb   AS_Erase
+
+    ; 2. 重畫底下的格子
+    mov  ecx, 0
+AS_Back:
+    mov  eax, 0                         ; 起點畫成空格
+    cmp  srcFlag[ecx], 0
+    jne  AS_BackDraw
+    mov  eax, oldBoard[ecx*4]           ; 沒動的方塊畫舊數值
+AS_BackDraw:
+    INVOKE DrawSlot, ecx, eax
+    inc  ecx
+    cmp  ecx, CELL_COUNT
+    jb   AS_Back
+
+    ; 3. 在新位置畫移動中的方塊
+    mov  ebx, 0
+AS_Move:
+    movzx eax, animFromX[ebx]
+    movzx edx, animToX[ebx]
+    INVOKE Lerp, eax, edx, frame
+    mov  esi, eax                       ; ESI = 這一格的 x
+    movzx eax, animFromY[ebx]
+    movzx edx, animToY[ebx]
+    INVOKE Lerp, eax, edx, frame        ; EAX = 這一格的 y
+    INVOKE DrawBox, esi, eax, TILE_W, TILE_H, moveVal[ebx*4]
+    mov  edx, esi
+    mov  animPrevX[ebx], dl
+    mov  animPrevY[ebx], al
+    inc  ebx
+    cmp  ebx, moveCount
+    jb   AS_Move
+
+    mov  eax, ANIM_DELAY
+    call Delay
+    inc  frame
+    cmp  frame, ANIM_FRAMES
+    jbe  AS_Frame
+AS_Done:
+    ret
+AnimateSlide ENDP
+
+; ------------------------------------------------------------
+; AnimatePop
+; 合併彈跳：合併完成的格子先畫成上下左右各大 1 格的方塊，
+; 停一下再縮回正常大小
+; 呼叫時機：滑動動畫和 DrawBoard 之後（棋盤已經是新數值）
+; ------------------------------------------------------------
+AnimatePop PROC USES eax ebx ecx edx esi
+    mov  esi, 0                         ; ESI = 有沒有合併（沒有就不用停頓）
+
+    ; ===== 放大 =====
+    mov  ebx, 0
+AP_Big:
+    cmp  ebx, moveCount
+    jae  AP_Wait
+    cmp  moveMerge[ebx], 0
+    je   AP_BigNext
+    mov  esi, 1
+    movzx ecx, moveTo[ebx]
+    INVOKE TileXY, ecx
+    dec  eax
+    dec  edx
+    INVOKE DrawBox, eax, edx, TILE_W + 2, TILE_H + 2, board[ecx*4]
+AP_BigNext:
+    inc  ebx
+    jmp  AP_Big
+
+AP_Wait:
+    cmp  esi, 0
+    je   AP_Done
+    mov  eax, POP_DELAY
+    call Delay
+
+    ; ===== 縮回：塗掉放大的範圍，再畫正常大小 =====
+    mov  ebx, 0
+AP_Small:
+    cmp  ebx, moveCount
+    jae  AP_Done
+    cmp  moveMerge[ebx], 0
+    je   AP_SmallNext
+    movzx ecx, moveTo[ebx]
+    INVOKE TileXY, ecx
+    dec  eax
+    dec  edx
+    INVOKE EraseRect, eax, edx, TILE_W + 2, TILE_H + 2
+    INVOKE DrawTile, ecx
+AP_SmallNext:
+    inc  ebx
+    jmp  AP_Small
+AP_Done:
+    ret
+AnimatePop ENDP
+
+; ------------------------------------------------------------
+; AnimateSpawn
+; 新方塊出現：從小方塊 -> 中方塊 -> 正常大小
+; 呼叫時機：RandomSetCell 之後（lastSpawn 是新方塊的位置）
+; ------------------------------------------------------------
+AnimateSpawn PROC USES eax ebx ecx edx
+    mov  ecx, lastSpawn
+    mov  ebx, board[ecx*4]              ; EBX = 新方塊的數值
+    INVOKE TileXY, ecx
+
+    ; ===== 小：4 x 2，放在格子中間 =====
+    push eax
+    push edx
+    add  eax, (TILE_W - 4) / 2
+    add  edx, 1
+    INVOKE DrawBox, eax, edx, 4, 2, ebx
+    mov  eax, SPAWN_DELAY
+    call Delay
+    pop  edx
+    pop  eax
+
+    ; ===== 中：8 x 3 =====
+    add  eax, (TILE_W - 8) / 2
+    INVOKE DrawBox, eax, edx, 8, 3, ebx
+    mov  eax, SPAWN_DELAY
+    call Delay
+
+    ; ===== 正常大小 =====
+    INVOKE DrawTile, ecx
+    ret
+AnimateSpawn ENDP
 
 ; ------------------------------------------------------------
 ; TileColorIndex
@@ -1071,15 +1350,20 @@ DigitCount ENDP
 ; ------------------------------------------------------------
 ; WriteSpaces
 ; 用目前的顏色印出 count 個空白（拿來塗色塊或清除文字）
+; 做法：spacesBuf 是一串空白，從結尾往前數 count 個字當字串起點，
+;       一次用 WriteString 印完，比一個一個 WriteChar 快很多（動畫才順）
 ; ------------------------------------------------------------
-WriteSpaces PROC USES eax ecx, count:DWORD
-    mov  ecx, count
-    cmp  ecx, 0
+WriteSpaces PROC USES eax edx, count:DWORD
+    mov  eax, count
+    cmp  eax, 0
     je   WS_Done
-WS_Loop:
-    mov  al, ' '
-    call WriteChar
-    loop WS_Loop
+    cmp  eax, MAX_SPACES
+    jbe  WS_Print
+    mov  eax, MAX_SPACES
+WS_Print:
+    mov  edx, OFFSET spacesBuf + MAX_SPACES
+    sub  edx, eax
+    call WriteString
 WS_Done:
     ret
 WriteSpaces ENDP
