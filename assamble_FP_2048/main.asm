@@ -1,6 +1,7 @@
 ; ============================================================
 ; 2048 - 組合語言期末專題
-; 目前進度：棋盤資料結構、隨機產生方塊、讀取按鍵、四個方向的移動與合併
+; 目前進度：遊戲本體完成（移動合併、隨機方塊、分數、勝負判斷、重新開始）
+;           畫面暫時用數字顯示
 ; 下一步：正式繪製（DrawBoard）與動畫
 ; --------代表區塊
 ; ********代表之後刪除
@@ -21,6 +22,11 @@ DIR_DOWN   = 3
 KEY_RESTART = 4                         ; R 鍵：重新開始
 KEY_QUIT    = 5                         ; Q 鍵：離開遊戲
 
+WIN_VALUE     = 2048                    ; 合出這個數字就勝利
+STATE_PLAYING = 0                       ; 遊戲狀態：進行中
+STATE_WON     = 1                       ; 遊戲狀態：勝利
+STATE_LOST    = 2                       ; 遊戲狀態：失敗（不能再動）
+
 ; ---------- 程序宣告（給 INVOKE 用） ----------
 ClearBoard      PROTO
 GetCell         PROTO, idx:DWORD
@@ -33,14 +39,16 @@ GetInput        PROTO
 MoveTiles       PROTO, dir:DWORD
 SlideLine       PROTO, dir:DWORD, lineNo:DWORD
 AddMove         PROTO, fromIdx:DWORD, toIdx:DWORD, val:DWORD, isMerge:DWORD
+CheckWin        PROTO
+CanMove         PROTO
+CheckState      PROTO
+InitGame        PROTO
 ; ************************************************************
-; 暫時測試用，之後刪除
+; 暫時顯示用，做好 DrawBoard 後刪除
 DebugPrintBoard PROTO
-LoadBoard       PROTO, srcPtr:DWORD
-RunTest         PROTO, msgPtr:DWORD, boardPtr:DWORD, dir:DWORD
-PrintStatus     PROTO
-PrintMoves      PROTO
+PrintScore      PROTO
 ; ************************************************************
+
 
 .data
 ; ---------- 棋盤 ----------
@@ -54,8 +62,10 @@ PrintMoves      PROTO
 board    DWORD CELL_COUNT DUP(0)
 oldBoard DWORD CELL_COUNT DUP(0)        ; 移動前的棋盤（之後動畫要用）
 
-score   DWORD 0                         ; 目前分數
-moved   BYTE  0                         ; 這回合是否有方塊移動（1 = 有）
+score     DWORD 0                       ; 目前分數（在 SlideLine 合併時累加）
+moved     BYTE  0                       ; 這回合是否有方塊移動（1 = 有）
+gameState BYTE  STATE_PLAYING           ; 遊戲狀態，由 CheckState 設定
+stepCount DWORD 0                       ; 移動次數（只算有方塊真的移動的回合）
 
 ; ---------- 方向索引表 ----------
 ; 每個方向 4 條線，每條線 4 格，共 16 個索引
@@ -82,55 +92,28 @@ moveMerge BYTE  MAX_MOVES DUP(0)        ; 1 = 移到終點後與那格合併
 moveCount DWORD 0                       ; 這回合記錄了幾筆
 
 ; ************************************************************
-; 暫時測試用，之後刪除：測試盤面與訊息（英文避免主控台中文亂碼）
-;
-; 測試盤面（每一列是一個測試情境，往左移動時）：
-;   2 2 2 2  ->  4 4 0 0   （同一回合一格只能合併一次）
-;   2 2 4 0  ->  4 4 0 0   （合併出的 4 不會再跟 4 合併）
-;   4 0 0 4  ->  8 0 0 0   （中間有空格也能合併）
-;   2 4 2 4  ->  2 4 2 4   （不能動）
-testBoard   DWORD 2,2,2,2,  2,2,4,0,  4,0,0,4,  2,4,2,4
-noMoveBoard DWORD 2,4,0,0,  0,0,0,0,  0,0,0,0,  0,0,0,0
-
-tLeft    BYTE "=== Test 1: LEFT ===", 0
-tRight   BYTE "=== Test 2: RIGHT ===", 0
-tUp      BYTE "=== Test 3: UP ===", 0
-tDown    BYTE "=== Test 4: DOWN ===", 0
-tNoMove  BYTE "=== Test 5: LEFT, nothing can move ===", 0
-msgScore BYTE "Score: ", 0
-msgMoved BYTE "   Moved: ", 0
-msgCount BYTE "   Moves recorded: ", 0
-msgMoves BYTE "Move records (from -> to, value):", 0
-msgArrow BYTE " -> ", 0
-msgValue BYTE "   value ", 0
-msgMerge BYTE "   (merge)", 0
-msgPlay  BYTE "=== Test 6: play with arrow keys ===", 0
-msgInputPrompt BYTE "Press Arrow keys, R (restart), or Q (quit):", 0
+; 暫時顯示用，做好 DrawBoard 後刪除：畫面訊息（英文避免主控台中文亂碼）
+msgTitle       BYTE "2048", 0
+msgInputPrompt BYTE "Arrow keys: move   R: restart   Q: quit", 0
+msgScore       BYTE "Score: ", 0
+msgSteps       BYTE "   Moves: ", 0
+msgWin         BYTE "*** YOU WIN! ***", 0
+msgLose        BYTE "*** GAME OVER ***", 0
+msgAgain       BYTE "Press R to restart or Q to quit", 0
 ; ************************************************************
 
 .code
+; ------------------------------------------------------------
+; main：遊戲迴圈（對應 docs/flowchart.jpg）
+; ------------------------------------------------------------
 main PROC
     call Randomize                      ; 亂數種子，整個程式只需要呼叫一次
+    INVOKE InitGame
 
-; ************************************************************
-; 暫時測試用，之後刪除：main 裡的測試程式（之後換成遊戲迴圈）
-    ; ===== 測試 1~5：固定盤面測試四個方向 =====
-    INVOKE RunTest, OFFSET tLeft, OFFSET testBoard, DIR_LEFT
-    INVOKE PrintMoves
-    INVOKE RunTest, OFFSET tRight, OFFSET testBoard, DIR_RIGHT
-    INVOKE RunTest, OFFSET tUp, OFFSET testBoard, DIR_UP
-    INVOKE RunTest, OFFSET tDown, OFFSET testBoard, DIR_DOWN
-    INVOKE RunTest, OFFSET tNoMove, OFFSET noMoveBoard, DIR_LEFT
-    call Crlf
-    call WaitMsg                        ; 看完結果按任意鍵進入測試 6
-
-    ; ===== 測試 6：用方向鍵實際玩（簡易版遊戲迴圈） =====
-    INVOKE ClearBoard
-    INVOKE RandomSetCell
-    INVOKE RandomSetCell
-PlayLoop:
+GameLoop:
+    ; ===== 畫面（暫時版，之後換成 DrawBoard） =====
     call Clrscr
-    mov  edx, OFFSET msgPlay
+    mov  edx, OFFSET msgTitle
     call WriteString
     call Crlf
     mov  edx, OFFSET msgInputPrompt
@@ -138,32 +121,73 @@ PlayLoop:
     call Crlf
     call Crlf
     INVOKE DebugPrintBoard
-    INVOKE PrintStatus
+    INVOKE PrintScore
 
+    ; ===== 讀取按鍵 =====
     INVOKE GetInput
     cmp  eax, KEY_QUIT
-    je   PlayEnd
+    je   GameEnd
     cmp  eax, KEY_RESTART
-    jne  PlayMove
-    INVOKE ClearBoard                   ; R：重新開始
-    INVOKE RandomSetCell
-    INVOKE RandomSetCell
-    jmp  PlayLoop
-PlayMove:
-    INVOKE MoveTiles, eax               ; 方向鍵：移動
-    cmp  moved, 0
-    je   PlayLoop                       ; 沒有方塊移動就不產生新方塊
-    INVOKE RandomSetCell
-    jmp  PlayLoop
-PlayEnd:
-; ************************************************************
+    jne  DoMove
+    INVOKE InitGame                     ; R：重新開始
+    jmp  GameLoop
 
+    ; ===== 移動 =====
+DoMove:
+    INVOKE MoveTiles, eax
+    cmp  moved, 0
+    je   GameLoop                       ; 沒有方塊移動就不產生新方塊、不算步數
+    inc  stepCount                      ; 移動次數 +1
+    INVOKE RandomSetCell
+
+    ; ===== 檢查勝負 =====
+    INVOKE CheckState
+    cmp  eax, STATE_PLAYING
+    je   GameLoop
+
+    ; ===== 結束畫面：只接受 R / Q =====
+    call Clrscr
+    INVOKE DebugPrintBoard
+    INVOKE PrintScore
+    call Crlf
+    mov  edx, OFFSET msgWin
+    cmp  gameState, STATE_WON
+    je   ShowResult
+    mov  edx, OFFSET msgLose
+ShowResult:
+    call WriteString
+    call Crlf
+    mov  edx, OFFSET msgAgain
+    call WriteString
+    call Crlf
+WaitRestart:
+    INVOKE GetInput
+    cmp  eax, KEY_QUIT
+    je   GameEnd
+    cmp  eax, KEY_RESTART
+    jne  WaitRestart                    ; 方向鍵在結束畫面無效
+    INVOKE InitGame
+    jmp  GameLoop
+
+GameEnd:
     exit
 main ENDP
 
 ; ------------------------------------------------------------
+; InitGame
+; 開新的一局：清空棋盤，隨機放兩個方塊
+; ------------------------------------------------------------
+InitGame PROC
+    INVOKE ClearBoard
+    INVOKE RandomSetCell
+    INVOKE RandomSetCell
+    ret
+InitGame ENDP
+
+
+; ------------------------------------------------------------
 ; ClearBoard
-; 清空棋盤，分數、moved、移動紀錄歸零
+; 清空棋盤，分數、移動次數、moved、移動紀錄歸零
 ; ------------------------------------------------------------
 ClearBoard PROC USES ecx edi
     mov  edi, 0
@@ -174,8 +198,10 @@ CB_Loop:
     loop CB_Loop
 
     mov  score, 0
+    mov  stepCount, 0
     mov  moved, 0
     mov  moveCount, 0
+    mov  gameState, STATE_PLAYING
     ret
 ClearBoard ENDP
 
@@ -279,7 +305,7 @@ RS_NextCell:
     call RandomRange
     mov esi, DWORD PTR [edi+eax*4]      ; 取出棋盤索引
 
-    ; 決定放 2 還是 4：RandomRange(10) 得到 0~9，只有 0 放 4
+    ; 決定放 2 還是 4：RandomRange(10) 得到 0..9，只有 0 放 4
     mov eax, 10
     call RandomRange
     cmp eax, 0
@@ -492,8 +518,95 @@ AM_Done:
     ret
 AddMove ENDP
 
+; ------------------------------------------------------------
+; CheckWin
+; 回傳：EAX = 1 棋盤上有 >= 2048 的方塊，否則 0
+; ------------------------------------------------------------
+CheckWin PROC USES ecx esi
+    mov  esi, 0
+    mov  ecx, CELL_COUNT
+CW_Loop:
+    cmp  board[esi*4], WIN_VALUE
+    jae  CW_Yes
+    inc  esi
+    loop CW_Loop
+    mov  eax, 0
+    ret
+CW_Yes:
+    mov  eax, 1
+    ret
+CheckWin ENDP
+
+; ------------------------------------------------------------
+; CanMove
+; 回傳：EAX = 1 還能移動，0 不能動了
+; 判斷：有空格就能動；沒有空格時，只要有左右或上下相鄰的
+;       兩格數字相同，就還能合併
+; ------------------------------------------------------------
+CanMove PROC USES ebx ecx edx esi
+    ; ===== 有空格就能動 =====
+    INVOKE CountEmpty
+    cmp  eax, 0
+    jne  CM_Yes
+
+    ; ===== 檢查每一格跟右邊、下面那格 =====
+    mov  esi, 0
+CM_Loop:
+    mov  edx, board[esi*4]              ; EDX = 目前這格
+
+    ; 右邊：同一列才比（行 = esi AND 3，第 3 行沒有右邊）
+    mov  ebx, esi
+    and  ebx, 3
+    cmp  ebx, 3
+    je   CM_Down
+    cmp  edx, board[esi*4+4]
+    je   CM_Yes
+
+CM_Down:
+    ; 下面：最後一列（索引 12..15）沒有下面
+    cmp  esi, 12
+    jae  CM_Next
+    cmp  edx, board[esi*4+16]
+    je   CM_Yes
+
+CM_Next:
+    inc  esi
+    cmp  esi, CELL_COUNT
+    jb   CM_Loop
+    mov  eax, 0
+    ret
+CM_Yes:
+    mov  eax, 1
+    ret
+CanMove ENDP
+
+; ------------------------------------------------------------
+; CheckState
+; 檢查勝負並設定 gameState
+; 回傳：EAX = STATE_PLAYING / STATE_WON / STATE_LOST
+; 順序：先看勝利，再看還能不能動
+; ------------------------------------------------------------
+CheckState PROC
+    INVOKE CheckWin
+    cmp  eax, 1
+    je   CS_Won
+    INVOKE CanMove
+    cmp  eax, 0
+    je   CS_Lost
+    mov  eax, STATE_PLAYING
+    jmp  CS_Done
+CS_Won:
+    mov  eax, STATE_WON
+    jmp  CS_Done
+CS_Lost:
+    mov  eax, STATE_LOST
+CS_Done:
+    mov  gameState, al
+    ret
+CheckState ENDP
+
 ; ************************************************************
-; 暫時測試用，之後刪除：以下全部是測試用程序
+; 暫時顯示用，做好 DrawBoard 後刪除
 ; ************************************************************
 
 ; ------------------------------------------------------------
@@ -519,97 +632,21 @@ DP_Col:
 DebugPrintBoard ENDP
 
 ; ------------------------------------------------------------
-; LoadBoard：把指定的 16 格資料複製進 board，分數歸零
-; 輸入：srcPtr = 測試盤面的位址
+; PrintScore：印出分數與移動次數
 ; ------------------------------------------------------------
-LoadBoard PROC USES eax ecx esi edi, srcPtr:DWORD
-    mov  esi, srcPtr
-    mov  edi, 0
-    mov  ecx, CELL_COUNT
-LB_Loop:
-    mov  eax, [esi+edi*4]
-    mov  board[edi*4], eax
-    inc  edi
-    loop LB_Loop
-
-    mov  score, 0
-    mov  moved, 0
-    mov  moveCount, 0
-    ret
-LoadBoard ENDP
-
-; ------------------------------------------------------------
-; RunTest：載入盤面 -> 往指定方向移動 -> 印出結果
-; ------------------------------------------------------------
-RunTest PROC USES edx, msgPtr:DWORD, boardPtr:DWORD, dir:DWORD
+PrintScore PROC USES eax edx
     call Crlf
-    mov  edx, msgPtr
-    call WriteString
-    call Crlf
-    INVOKE LoadBoard, boardPtr
-    INVOKE MoveTiles, dir
-    INVOKE DebugPrintBoard
-    INVOKE PrintStatus
-    ret
-RunTest ENDP
-
-; ------------------------------------------------------------
-; PrintStatus：印出分數、moved、移動紀錄筆數
-; ------------------------------------------------------------
-PrintStatus PROC USES eax edx
     mov  edx, OFFSET msgScore
     call WriteString
     mov  eax, score
     call WriteDec
-
-    mov  edx, OFFSET msgMoved
+    mov  edx, OFFSET msgSteps
     call WriteString
-    movzx eax, moved
-    call WriteDec
-
-    mov  edx, OFFSET msgCount
-    call WriteString
-    mov  eax, moveCount
+    mov  eax, stepCount
     call WriteDec
     call Crlf
     ret
-PrintStatus ENDP
-
-; ------------------------------------------------------------
-; PrintMoves：印出每一筆移動紀錄
-; ------------------------------------------------------------
-PrintMoves PROC USES eax ecx edx
-    mov  edx, OFFSET msgMoves
-    call WriteString
-    call Crlf
-
-    mov  ecx, 0
-PM_Loop:
-    cmp  ecx, moveCount
-    jae  PM_Done
-
-    movzx eax, moveFrom[ecx]
-    call WriteDec
-    mov  edx, OFFSET msgArrow
-    call WriteString
-    movzx eax, moveTo[ecx]
-    call WriteDec
-    mov  edx, OFFSET msgValue
-    call WriteString
-    mov  eax, moveVal[ecx*4]
-    call WriteDec
-
-    cmp  moveMerge[ecx], 0
-    je   PM_NoMerge
-    mov  edx, OFFSET msgMerge
-    call WriteString
-PM_NoMerge:
-    call Crlf
-    inc  ecx
-    jmp  PM_Loop
-PM_Done:
-    ret
-PrintMoves ENDP
+PrintScore ENDP
 ; ************************************************************
 
 END main
