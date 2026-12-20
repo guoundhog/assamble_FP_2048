@@ -21,6 +21,8 @@ DIR_UP     = 2
 DIR_DOWN   = 3
 KEY_RESTART = 4                         ; R 鍵：重新開始
 KEY_QUIT    = 5                         ; Q 鍵：離開遊戲
+KEY_CHEAT_WIN  = 6                      ; K 鍵（隱藏）：載入「差一步就贏」的盤面
+KEY_CHEAT_LOSE = 7                      ; L 鍵（隱藏）：載入「差一步就輸」的盤面
 
 WIN_VALUE     = 2048                    ; 合出這個數字就勝利
 STATE_PLAYING = 0                       ; 遊戲狀態：進行中
@@ -116,6 +118,7 @@ CheckWin        PROTO
 GetCanMove      PROTO
 CheckState      PROTO
 InitGame        PROTO
+LoadScenario    PROTO, boardPtr:DWORD, newScore:DWORD, newSteps:DWORD
 SetupConsole    PROTO
 InitScreen      PROTO
 DrawTitle       PROTO
@@ -166,6 +169,25 @@ gameState BYTE  STATE_PLAYING           ; 遊戲狀態，由 CheckState 設定
 stepCount DWORD 0                       ; 移動次數（只算有方塊真的移動的回合）
 bestScore DWORD 0                       ; 最高分（重新開始不會清掉，關掉程式才會）
 lastSpawn DWORD 0                       ; 最後一次產生新方塊的位置（動畫用）
+
+; ---------- 展示用的固定盤面（隱藏快捷鍵 K / L） ----------
+; K：第一列兩個 1024 相鄰，往左或往右推就合成 2048 -> 勝利
+cheatWinBoard  DWORD 1024,1024,   8,   4
+               DWORD  256,  64,  32,   2
+               DWORD  128,  16,   4,   8
+               DWORD    2,   8,   2,   0
+CHEAT_WIN_SCORE  = 20000
+CHEAT_WIN_STEPS  = 900
+
+; L：只剩右上角一個空格，也沒有相鄰的相同數字，
+;    只有往右、往上兩個方向能動；不管推哪個方向、新方塊是 2 還是 4，
+;    推完棋盤都會滿而且不能合併 -> 失敗
+cheatLoseBoard DWORD    8, 512,   4,   0
+               DWORD   64,  16,  32, 256
+               DWORD  256, 512,   8,  16
+               DWORD  512, 256,1024,  64
+CHEAT_LOSE_SCORE = 9000
+CHEAT_LOSE_STEPS = 600
 
 ; ---------- 滑動動畫用的暫存 ----------
 srcFlag   BYTE  CELL_COUNT DUP(0)       ; 1 = 這格是某個移動的起點（動畫中畫成空格）
@@ -316,6 +338,10 @@ GameLoop:
     INVOKE GetInput
     cmp  eax, KEY_QUIT
     je   GameEnd
+    cmp  eax, KEY_CHEAT_WIN
+    je   CheatWin
+    cmp  eax, KEY_CHEAT_LOSE
+    je   CheatLose
     cmp  eax, KEY_RESTART
     jne  DoMove
     INVOKE InitGame                     ; R：重新開始
@@ -359,10 +385,24 @@ DoLoseAnim:
 ShowResult:
     INVOKE ShowMessage, edx, MSG_Y
     INVOKE ShowMessage, OFFSET msgEndPrompt, MSG_Y + 1
-    INVOKE WaitEndAnim                  ; 待機動畫 + 等待 R / Q
+    INVOKE WaitEndAnim                  ; 待機動畫 + 等待 R / Q（還有隱藏的 K / L）
     cmp  eax, KEY_QUIT
     je   GameEnd
+    cmp  eax, KEY_CHEAT_WIN
+    je   CheatWin
+    cmp  eax, KEY_CHEAT_LOSE
+    je   CheatLose
     INVOKE InitGame
+    INVOKE InitScreen
+    jmp  GameLoop
+
+    ; ===== 隱藏快捷鍵：載入展示用的固定盤面 =====
+CheatWin:
+    INVOKE LoadScenario, OFFSET cheatWinBoard, CHEAT_WIN_SCORE, CHEAT_WIN_STEPS
+    INVOKE InitScreen
+    jmp  GameLoop
+CheatLose:
+    INVOKE LoadScenario, OFFSET cheatLoseBoard, CHEAT_LOSE_SCORE, CHEAT_LOSE_STEPS
     INVOKE InitScreen
     jmp  GameLoop
 
@@ -384,6 +424,36 @@ InitGame PROC
     INVOKE RandomSetCell
     ret
 InitGame ENDP
+
+; ------------------------------------------------------------
+; LoadScenario
+; 載入展示用的固定盤面（隱藏快捷鍵 K / L 用）
+; 輸入：boardPtr = 16 格盤面的位址，newScore = 分數，newSteps = 移動次數
+; ------------------------------------------------------------
+LoadScenario PROC USES eax ecx esi, boardPtr:DWORD, newScore:DWORD, newSteps:DWORD
+    mov  esi, boardPtr
+    mov  ecx, 0
+LS_Copy:
+    mov  eax, [esi+ecx*4]
+    mov  board[ecx*4], eax
+    inc  ecx
+    cmp  ecx, CELL_COUNT
+    jb   LS_Copy
+
+    mov  eax, newScore
+    mov  score, eax
+    cmp  eax, bestScore                 ; 最高分跟著更新
+    jbe  LS_SkipBest
+    mov  bestScore, eax
+LS_SkipBest:
+    mov  eax, newSteps
+    mov  stepCount, eax
+    mov  moved, 0
+    mov  moveCount, 0
+    mov  gameState, STATE_PLAYING
+    mov  titleColorShift, 0
+    ret
+LoadScenario ENDP
 
 
 ; ------------------------------------------------------------
@@ -531,6 +601,7 @@ RandomSetCell ENDP
 ; 等待玩家按下有效按鍵（方向鍵、R、Q），其他鍵忽略並繼續等待
 ; 回傳：EAX = DIR_LEFT (0) / DIR_RIGHT (1) / DIR_UP (2) / DIR_DOWN (3)
 ;           / KEY_RESTART (4) / KEY_QUIT (5)
+;           / KEY_CHEAT_WIN (6) / KEY_CHEAT_LOSE (7)（隱藏快捷鍵）
 ; 說明：使用 Irvine32 的 ReadKey（非阻塞），透過 DX 判斷 VirtualKeys.inc
 ;       的方向鍵虛擬鍵碼（VK_LEFT/VK_RIGHT/VK_UP/VK_DOWN），
 ;       透過 AL 判斷 R/r 與 Q/q
@@ -562,6 +633,16 @@ GI_WaitKey:
     cmp  al, 'Q'
     je   GI_Quit
 
+    ; 隱藏快捷鍵 K / L（不分大小寫，不顯示在操作說明）
+    cmp  al, 'k'
+    je   GI_CheatWin
+    cmp  al, 'K'
+    je   GI_CheatWin
+    cmp  al, 'l'
+    je   GI_CheatLose
+    cmp  al, 'L'
+    je   GI_CheatLose
+
     jmp  GI_WaitKey                     ; 其他鍵忽略，繼續等待
 
 GI_Left:
@@ -581,6 +662,12 @@ GI_Restart:
     ret
 GI_Quit:
     mov  eax, KEY_QUIT
+    ret
+GI_CheatWin:
+    mov  eax, KEY_CHEAT_WIN
+    ret
+GI_CheatLose:
+    mov  eax, KEY_CHEAT_LOSE
     ret
 GetInput ENDP
 
@@ -1903,7 +1990,7 @@ AnimateLose ENDP
 ; ------------------------------------------------------------
 ; WaitEndAnim
 ; 結束畫面待機迴圈：持續播放勝利／失敗循環動畫，同時監聽 R / Q
-; 回傳：EAX = KEY_RESTART 或 KEY_QUIT
+; 回傳：EAX = KEY_RESTART 或 KEY_QUIT（或隱藏的 KEY_CHEAT_WIN / KEY_CHEAT_LOSE）
 ; ------------------------------------------------------------
 WaitEndAnim PROC USES ebx ecx edx esi
     LOCAL tick:DWORD, animStep:DWORD
@@ -1925,6 +2012,14 @@ WEA_Loop:
     je   WEA_Quit
     cmp  al, 'Q'
     je   WEA_Quit
+    cmp  al, 'k'                        ; 隱藏快捷鍵 K / L
+    je   WEA_CheatWin
+    cmp  al, 'K'
+    je   WEA_CheatWin
+    cmp  al, 'l'
+    je   WEA_CheatLose
+    cmp  al, 'L'
+    je   WEA_CheatLose
 
 WEA_Anim:
     inc  tick
@@ -1980,6 +2075,20 @@ WEA_Quit:
     mov  eax, PAGE_COLOR
     call SetTextColor
     mov  eax, KEY_QUIT
+    ret
+
+WEA_CheatWin:
+    mov  titleColorShift, 0
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    mov  eax, KEY_CHEAT_WIN
+    ret
+
+WEA_CheatLose:
+    mov  titleColorShift, 0
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    mov  eax, KEY_CHEAT_LOSE
     ret
 WaitEndAnim ENDP
 
