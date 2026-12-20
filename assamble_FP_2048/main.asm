@@ -2,7 +2,7 @@
 ; 2048 - 組合語言期末專題
 ; 目前進度：遊戲本體完成（移動合併、隨機方塊、分數、勝負判斷、重新開始）
 ;           遊戲畫面：左邊棋盤、右邊大標題與 SCORE/BEST/MOVES 面板、立體方塊
-;           動畫：滑動、合併彈跳、新方塊出現
+;           動畫：滑動、合併彈跳、新方塊出現、勝利與失敗結束動畫
 ; --------代表區塊
 ; ********代表之後刪除
 ; ========代表小功能
@@ -21,8 +21,6 @@ DIR_UP     = 2
 DIR_DOWN   = 3
 KEY_RESTART = 4                         ; R 鍵：重新開始
 KEY_QUIT    = 5                         ; Q 鍵：離開遊戲
-KEY_CHEAT_WIN  = 6                      ; K 鍵（隱藏）：載入「差一步就贏」的盤面
-KEY_CHEAT_LOSE = 7                      ; L 鍵（隱藏）：載入「差一步就輸」的盤面
 
 WIN_VALUE     = 2048                    ; 合出這個數字就勝利
 STATE_PLAYING = 0                       ; 遊戲狀態：進行中
@@ -75,6 +73,27 @@ POP_DELAY    = 70                       ; 合併彈跳放大停幾毫秒
 SPAWN_DELAY  = 25                       ; 新方塊每個階段停幾毫秒
 MAX_SPACES   = 100                      ; WriteSpaces 一次最多印幾個空白
 
+; ---------- 勝負結束橫幅（置中疊在棋盤上） ----------
+BANNER_W     = 46                       ; 橫幅寬度（正面 45 + 陰影 1）
+BANNER_H     = 11                       ; 橫幅高度（正面 10 + 陰影 1）
+BANNER_FACE  = BANNER_W - SHADOW_W      ; 橫幅正面寬度 45
+BANNER_X     = BOARD_X + (BOARD_W - BANNER_W) / 2
+BANNER_Y     = BOARD_Y + (BOARD_H - BANNER_H) / 2
+BANNER_ART_H = 5                        ; 像素文字高度（5 列）
+
+WIN_FACE_COLOR  = yellow * 16 + black   ; 勝利橫幅正面（金色）
+WIN_EDGE_COLOR  = brown * 16            ; 勝利橫幅陰影
+WIN_ART_COLOR1  = red * 16              ; YOU WIN! 主色
+WIN_ART_COLOR2  = lightRed * 16         ; YOU WIN! 閃爍亮色
+
+LOSE_FACE_COLOR = red * 16 + white      ; 失敗橫幅正面（深紅）
+LOSE_EDGE_COLOR = black * 16            ; 失敗橫幅陰影
+LOSE_SUB_COLOR  = red * 16 + yellow     ; 失敗橫幅副標文字
+LOSE_ART_COLOR1 = white * 16            ; GAME OVER 主色
+LOSE_ART_COLOR2 = yellow * 16           ; GAME OVER 閃爍色
+LOSE_DIM_FACE   = gray * 16 + lightGray ; 失敗時暗化方塊正面
+LOSE_DIM_EDGE   = black * 16            ; 失敗時暗化方塊陰影
+
 ; ---------- 顏色（背景 * 16 + 文字），不用黑底 ----------
 PAGE_COLOR   = lightGray * 16 + black   ; 整個視窗的底色
 FRAME_COLOR  = gray * 16 + gray         ; 棋盤外框
@@ -97,7 +116,6 @@ CheckWin        PROTO
 GetCanMove      PROTO
 CheckState      PROTO
 InitGame        PROTO
-LoadScenario    PROTO, boardPtr:DWORD, newScore:DWORD, newSteps:DWORD
 SetupConsole    PROTO
 InitScreen      PROTO
 DrawTitle       PROTO
@@ -112,6 +130,16 @@ Lerp            PROTO, a:DWORD, b:DWORD, t:DWORD
 AnimateSlide    PROTO
 AnimatePop      PROTO
 AnimateSpawn    PROTO
+AnimateWin      PROTO
+AnimateLose     PROTO
+WaitEndAnim     PROTO
+DrawColorBox    PROTO, x:DWORD, y:DWORD, w:DWORD, h:DWORD, faceColor:DWORD, edgeColor:DWORD
+DrawTileColor   PROTO, idx:DWORD, faceColor:DWORD, edgeColor:DWORD
+DrawBoardBorder PROTO, borderColor:DWORD
+DrawArtRow      PROTO, x:DWORD, y:DWORD, rowPtr:DWORD, fgColor:DWORD, bgColor:DWORD
+DrawBannerArt   PROTO, isWin:DWORD, fgColor:DWORD, bgColor:DWORD, rowDelay:DWORD
+DrawWinSparkles PROTO, phase:DWORD
+ShowColorText   PROTO, msgPtr:DWORD, x:DWORD, row:DWORD, areaW:DWORD, textColor:DWORD
 TileColorIndex  PROTO, val:DWORD
 DigitCount      PROTO, val:DWORD
 WriteSpaces     PROTO, count:DWORD
@@ -138,25 +166,6 @@ gameState BYTE  STATE_PLAYING           ; 遊戲狀態，由 CheckState 設定
 stepCount DWORD 0                       ; 移動次數（只算有方塊真的移動的回合）
 bestScore DWORD 0                       ; 最高分（重新開始不會清掉，關掉程式才會）
 lastSpawn DWORD 0                       ; 最後一次產生新方塊的位置（動畫用）
-
-; ---------- 展示用的固定盤面（隱藏快捷鍵 K / L） ----------
-; K：第一列兩個 1024 相鄰，往左或往右推就合成 2048 -> 勝利
-cheatWinBoard  DWORD 1024,1024,   8,   4
-               DWORD  256,  64,  32,   2
-               DWORD  128,  16,   4,   8
-               DWORD    2,   8,   2,   0
-CHEAT_WIN_SCORE  = 20000
-CHEAT_WIN_STEPS  = 900
-
-; L：只剩右上角一個空格，也沒有相鄰的相同數字，
-;    只有往右、往上兩個方向能動；不管推哪個方向、新方塊是 2 還是 4，
-;    推完棋盤都會滿而且不能合併 -> 失敗
-cheatLoseBoard DWORD    8, 512,   4,   0
-               DWORD   64,  16,  32, 256
-               DWORD  256, 512,   8,  16
-               DWORD  512, 256,1024,  64
-CHEAT_LOSE_SCORE = 9000
-CHEAT_LOSE_STEPS = 600
 
 ; ---------- 滑動動畫用的暫存 ----------
 srcFlag   BYTE  CELL_COUNT DUP(0)       ; 1 = 這格是某個移動的起點（動畫中畫成空格）
@@ -239,6 +248,33 @@ titleFont   BYTE 111b, 001b, 111b, 100b, 111b    ; 2
             BYTE 101b, 101b, 111b, 001b, 001b    ; 4
             BYTE 111b, 101b, 111b, 101b, 111b    ; 8
 titleColors BYTE lightRed * 16, yellow * 16, lightGreen * 16, lightCyan * 16
+titleColorShift BYTE 0                  ; 勝利動畫時輪播大標題顏色用
+
+; ---------- 勝利 / 失敗像素文字（只用標準 ASCII 避免中文主控台亂碼） ----------
+; YOU WIN!（5 列 x 40 字元）
+artWin0 BYTE "##  ##  ###  ## ##  ##   ## ## ##  ## ##", 0
+artWin1 BYTE "##  ## ## ## ## ##  ##   ## ## ### ## ##", 0
+artWin2 BYTE " ####  ## ## ## ##  ## # ## ## ###### ##", 0
+artWin3 BYTE "  ##   ## ## ## ##  ####### ## ## ###   ", 0
+artWin4 BYTE "  ##    ###   ###    ## ##  ## ##  ## ##", 0
+artWinTable DWORD OFFSET artWin0, OFFSET artWin1, OFFSET artWin2, OFFSET artWin3, OFFSET artWin4
+
+; GAME OVER（5 列 x 42 字元）
+artLose0 BYTE " ###  ##  #   # ####   ##  #   # #### ### ", 0
+artLose1 BYTE "#    #  # ## ## #     #  # #   # #    #  #", 0
+artLose2 BYTE "# ## #### # # # ###   #  # #   # ###  ### ", 0
+artLose3 BYTE "#  # #  # #   # #     #  #  # #  #    # # ", 0
+artLose4 BYTE " ### #  # #   # ####   ##    #   #### #  #", 0
+artLoseTable DWORD OFFSET artLose0, OFFSET artLose1, OFFSET artLose2, OFFSET artLose3, OFFSET artLose4
+
+; 勝利橫幅展開階段（5 格由小到大）與失敗橫幅降下高度（5 格）
+winExpW    DWORD 10, 20, 30, 38, BANNER_W
+winExpH    DWORD  3,  5,  7,  9, BANNER_H
+loseDropH  DWORD  3,  5,  7,  9, BANNER_H
+
+; 勝利閃爍星光配色（外框用灰底亮色，金色橫幅內用黃底深色）
+winFrameSparkles  BYTE gray * 16 + yellow, gray * 16 + lightCyan, gray * 16 + lightGreen, gray * 16 + lightRed
+winBannerSparkles BYTE yellow * 16 + red, yellow * 16 + blue, yellow * 16 + magenta, yellow * 16 + green
 
 ; ---------- 視窗設定 ----------
 winTitle    BYTE "2048", 0
@@ -259,6 +295,8 @@ msgHelp2       BYTE "R : restart     Q : quit", 0
 msgGameOver    BYTE "GAME OVER! There are no more moves!", 0
 msgWin         BYTE "CONGRATULATIONS! You reached 2048!", 0
 msgEndPrompt   BYTE "Press R to restart, or Q to quit", 0
+msgBannerWin   BYTE "2048 REACHED!  PRESS R OR Q", 0
+msgBannerLose  BYTE "NO MORE MOVES!  PRESS R OR Q", 0
 
 .code
 ; ------------------------------------------------------------
@@ -278,10 +316,6 @@ GameLoop:
     INVOKE GetInput
     cmp  eax, KEY_QUIT
     je   GameEnd
-    cmp  eax, KEY_CHEAT_WIN
-    je   CheatWin
-    cmp  eax, KEY_CHEAT_LOSE
-    je   CheatLose
     cmp  eax, KEY_RESTART
     jne  DoMove
     INVOKE InitGame                     ; R：重新開始
@@ -312,36 +346,23 @@ SkipBest:
     cmp  eax, STATE_PLAYING
     je   GameLoop
 
-    ; ===== 結束畫面：只接受 R / Q（還有隱藏的 K / L） =====
+    ; ===== 結束畫面：播放勝利／失敗動畫，只接受 R / Q =====
     INVOKE DrawBoard                    ; 先畫出最後的盤面
-    mov  edx, OFFSET msgWin
     cmp  gameState, STATE_WON
-    je   ShowResult
+    jne  DoLoseAnim
+    INVOKE AnimateWin
+    mov  edx, OFFSET msgWin
+    jmp  ShowResult
+DoLoseAnim:
+    INVOKE AnimateLose
     mov  edx, OFFSET msgGameOver
 ShowResult:
     INVOKE ShowMessage, edx, MSG_Y
     INVOKE ShowMessage, OFFSET msgEndPrompt, MSG_Y + 1
-WaitRestart:
-    INVOKE GetInput
+    INVOKE WaitEndAnim                  ; 待機動畫 + 等待 R / Q
     cmp  eax, KEY_QUIT
     je   GameEnd
-    cmp  eax, KEY_CHEAT_WIN
-    je   CheatWin
-    cmp  eax, KEY_CHEAT_LOSE
-    je   CheatLose
-    cmp  eax, KEY_RESTART
-    jne  WaitRestart                    ; 方向鍵在結束畫面無效
     INVOKE InitGame
-    INVOKE InitScreen
-    jmp  GameLoop
-
-    ; ===== 隱藏快捷鍵：載入展示用的固定盤面 =====
-CheatWin:
-    INVOKE LoadScenario, OFFSET cheatWinBoard, CHEAT_WIN_SCORE, CHEAT_WIN_STEPS
-    INVOKE InitScreen
-    jmp  GameLoop
-CheatLose:
-    INVOKE LoadScenario, OFFSET cheatLoseBoard, CHEAT_LOSE_SCORE, CHEAT_LOSE_STEPS
     INVOKE InitScreen
     jmp  GameLoop
 
@@ -364,35 +385,6 @@ InitGame PROC
     ret
 InitGame ENDP
 
-; ------------------------------------------------------------
-; LoadScenario
-; 載入展示用的固定盤面（隱藏快捷鍵 K / L 用）
-; 輸入：boardPtr = 16 格盤面的位址，newScore = 分數，newSteps = 移動次數
-; ------------------------------------------------------------
-LoadScenario PROC USES eax ecx esi, boardPtr:DWORD, newScore:DWORD, newSteps:DWORD
-    mov  esi, boardPtr
-    mov  ecx, 0
-LS_Copy:
-    mov  eax, [esi+ecx*4]
-    mov  board[ecx*4], eax
-    inc  ecx
-    cmp  ecx, CELL_COUNT
-    jb   LS_Copy
-
-    mov  eax, newScore
-    mov  score, eax
-    cmp  eax, bestScore                 ; 最高分跟著更新
-    jbe  LS_SkipBest
-    mov  bestScore, eax
-LS_SkipBest:
-    mov  eax, newSteps
-    mov  stepCount, eax
-    mov  moved, 0
-    mov  moveCount, 0
-    mov  gameState, STATE_PLAYING
-    ret
-LoadScenario ENDP
-
 
 ; ------------------------------------------------------------
 ; ClearBoard
@@ -411,6 +403,7 @@ CB_Loop:
     mov  moved, 0
     mov  moveCount, 0
     mov  gameState, STATE_PLAYING
+    mov  titleColorShift, 0
     ret
 ClearBoard ENDP
 
@@ -538,7 +531,6 @@ RandomSetCell ENDP
 ; 等待玩家按下有效按鍵（方向鍵、R、Q），其他鍵忽略並繼續等待
 ; 回傳：EAX = DIR_LEFT (0) / DIR_RIGHT (1) / DIR_UP (2) / DIR_DOWN (3)
 ;           / KEY_RESTART (4) / KEY_QUIT (5)
-;           / KEY_CHEAT_WIN (6) / KEY_CHEAT_LOSE (7)
 ; 說明：使用 Irvine32 的 ReadKey（非阻塞），透過 DX 判斷 VirtualKeys.inc
 ;       的方向鍵虛擬鍵碼（VK_LEFT/VK_RIGHT/VK_UP/VK_DOWN），
 ;       透過 AL 判斷 R/r 與 Q/q
@@ -570,16 +562,6 @@ GI_WaitKey:
     cmp  al, 'Q'
     je   GI_Quit
 
-    ; 隱藏快捷鍵 K / L（不分大小寫，不顯示在操作說明）
-    cmp  al, 'k'
-    je   GI_CheatWin
-    cmp  al, 'K'
-    je   GI_CheatWin
-    cmp  al, 'l'
-    je   GI_CheatLose
-    cmp  al, 'L'
-    je   GI_CheatLose
-
     jmp  GI_WaitKey                     ; 其他鍵忽略，繼續等待
 
 GI_Left:
@@ -599,12 +581,6 @@ GI_Restart:
     ret
 GI_Quit:
     mov  eax, KEY_QUIT
-    ret
-GI_CheatWin:
-    mov  eax, KEY_CHEAT_WIN
-    ret
-GI_CheatLose:
-    mov  eax, KEY_CHEAT_LOSE
     ret
 GetInput ENDP
 
@@ -954,7 +930,10 @@ DTL_Pixel:
     mov  eax, PAGE_COLOR                ; 預設是底色
     bt   ebx, 2                         ; 看目前最左邊的像素
     jnc  DTL_Draw
-    movzx eax, titleColors[esi]         ; 有像素就用這個數字的顏色
+    movzx eax, titleColorShift
+    add  eax, esi
+    and  eax, 3
+    movzx eax, titleColors[eax]         ; 有像素就用這個數字的顏色
 DTL_Draw:
     call SetTextColor
     INVOKE WriteSpaces, TITLE_PIX_W
@@ -1398,6 +1377,613 @@ AnimateSpawn PROC USES eax ebx ecx edx
 AnimateSpawn ENDP
 
 ; ------------------------------------------------------------
+; DrawColorBox
+; 在畫面 (x, y) 畫一個 w x h 的純色立體方框（正面 + 右側與底部陰影）
+; ------------------------------------------------------------
+DrawColorBox PROC USES eax ecx edx, x:DWORD, y:DWORD, w:DWORD, h:DWORD, faceColor:DWORD, edgeColor:DWORD
+    LOCAL faceW:DWORD, lastRow:DWORD
+
+    mov  eax, w
+    sub  eax, SHADOW_W
+    mov  faceW, eax
+    mov  eax, h
+    dec  eax
+    mov  lastRow, eax
+
+    mov  ecx, 0
+DCB_Row:
+    mov  eax, y
+    add  eax, ecx
+    mov  dh, al
+    mov  eax, x
+    mov  dl, al
+    call GotoxyO
+
+    cmp  ecx, lastRow
+    jne  DCB_Face
+    mov  eax, edgeColor
+    call SetTextColor
+    INVOKE WriteSpaces, w
+    jmp  DCB_Next
+
+DCB_Face:
+    mov  eax, faceColor
+    call SetTextColor
+    INVOKE WriteSpaces, faceW
+    mov  eax, edgeColor
+    call SetTextColor
+    INVOKE WriteSpaces, SHADOW_W
+
+DCB_Next:
+    inc  ecx
+    cmp  ecx, h
+    jb   DCB_Row
+
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+DrawColorBox ENDP
+
+; ------------------------------------------------------------
+; DrawTileColor
+; 用指定的正面／陰影顏色重畫棋盤第 idx 格（保留方塊數字）
+; 供勝利金色波浪、失敗逐列暗化動畫使用
+; ------------------------------------------------------------
+DrawTileColor PROC USES eax ebx ecx edx esi edi, idx:DWORD, faceColor:DWORD, edgeColor:DWORD
+    LOCAL tileX:DWORD, tileY:DWORD, val:DWORD
+
+    mov  esi, idx
+    mov  eax, board[esi*4]
+    mov  val, eax
+    INVOKE TileXY, idx
+    mov  tileX, eax
+    mov  tileY, edx
+
+    mov  edi, (TILE_H - 1) / 2          ; 印數字的那一列
+
+    mov  ecx, 0
+DTC_Row:
+    mov  eax, tileY
+    add  eax, ecx
+    mov  dh, al
+    mov  eax, tileX
+    mov  dl, al
+    call GotoxyO
+
+    cmp  ecx, TILE_H - 1
+    jne  DTC_Face
+    mov  eax, edgeColor
+    call SetTextColor
+    INVOKE WriteSpaces, TILE_W
+    jmp  DTC_Next
+
+DTC_Face:
+    mov  eax, faceColor
+    call SetTextColor
+    cmp  ecx, edi
+    jne  DTC_Blank
+    cmp  val, 0
+    je   DTC_Blank
+
+    INVOKE DigitCount, val
+    cmp  eax, FACE_W
+    ja   DTC_Blank
+    mov  ebx, FACE_W
+    sub  ebx, eax
+    mov  edx, ebx
+    shr  edx, 1
+    sub  ebx, edx
+    INVOKE WriteSpaces, edx
+    mov  eax, val
+    call WriteDec
+    INVOKE WriteSpaces, ebx
+    jmp  DTC_Shadow
+
+DTC_Blank:
+    INVOKE WriteSpaces, FACE_W
+
+DTC_Shadow:
+    mov  eax, edgeColor
+    call SetTextColor
+    INVOKE WriteSpaces, SHADOW_W
+
+DTC_Next:
+    inc  ecx
+    cmp  ecx, TILE_H
+    jb   DTC_Row
+
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+DrawTileColor ENDP
+
+; ------------------------------------------------------------
+; DrawBoardBorder
+; 用指定顏色重畫棋盤四周外框（不影響裡面的方塊與橫幅）
+; ------------------------------------------------------------
+DrawBoardBorder PROC USES eax ecx edx, borderColor:DWORD
+    mov  eax, borderColor
+    call SetTextColor
+
+    ; 上框
+    mov  dh, BOARD_Y
+    mov  dl, BOARD_X
+    call GotoxyO
+    INVOKE WriteSpaces, BOARD_W
+
+    ; 下框
+    mov  dh, BOARD_Y + BOARD_H - 1
+    mov  dl, BOARD_X
+    call GotoxyO
+    INVOKE WriteSpaces, BOARD_W
+
+    ; 左右兩側邊框
+    mov  ecx, 1
+DBB_Side:
+    mov  eax, BOARD_Y
+    add  eax, ecx
+    mov  dh, al
+    mov  dl, BOARD_X
+    call GotoxyO
+    INVOKE WriteSpaces, GAP_X
+
+    mov  eax, BOARD_Y
+    add  eax, ecx
+    mov  dh, al
+    mov  dl, BOARD_X + BOARD_W - GAP_X
+    call GotoxyO
+    INVOKE WriteSpaces, GAP_X
+
+    inc  ecx
+    cmp  ecx, BOARD_H - 1
+    jb   DBB_Side
+
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+DrawBoardBorder ENDP
+
+; ------------------------------------------------------------
+; DrawArtRow
+; 畫出像素文字的一列：'#' 塗成 fgColor，其餘塗成 bgColor
+; ------------------------------------------------------------
+DrawArtRow PROC USES eax edx esi, x:DWORD, y:DWORD, rowPtr:DWORD, fgColor:DWORD, bgColor:DWORD
+    mov  eax, y
+    mov  dh, al
+    mov  eax, x
+    mov  dl, al
+    call GotoxyO
+
+    mov  esi, rowPtr
+DAR_Loop:
+    mov  al, BYTE PTR [esi]
+    cmp  al, 0
+    je   DAR_Done
+    cmp  al, '#'
+    jne  DAR_Bg
+    mov  eax, fgColor
+    jmp  DAR_Put
+DAR_Bg:
+    mov  eax, bgColor
+DAR_Put:
+    call SetTextColor
+    mov  al, ' '
+    call WriteChar
+    inc  esi
+    jmp  DAR_Loop
+DAR_Done:
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+DrawArtRow ENDP
+
+; ------------------------------------------------------------
+; DrawBannerArt
+; 畫出橫幅內的 5 列像素字（isWin = 1 畫 YOU WIN!，0 畫 GAME OVER）
+; rowDelay > 0 時逐列停頓形成掃入效果；= 0 時即時重繪（供閃爍用）
+; ------------------------------------------------------------
+DrawBannerArt PROC USES eax ebx ecx edx esi, isWin:DWORD, fgColor:DWORD, bgColor:DWORD, rowDelay:DWORD
+    cmp  isWin, 0
+    je   DBA_Lose
+    mov  esi, OFFSET artWinTable
+    mov  ebx, BANNER_X + 2              ; YOU WIN! 寬 40，置中於 45
+    jmp  DBA_Start
+DBA_Lose:
+    mov  esi, OFFSET artLoseTable
+    mov  ebx, BANNER_X + 1              ; GAME OVER 寬 42，置中於 45
+
+DBA_Start:
+    mov  ecx, 0
+DBA_Loop:
+    mov  eax, BANNER_Y + 2
+    add  eax, ecx
+    mov  edx, DWORD PTR [esi+ecx*4]
+    INVOKE DrawArtRow, ebx, eax, edx, fgColor, bgColor
+    cmp  rowDelay, 0
+    je   DBA_Next
+    mov  eax, rowDelay
+    call Delay
+DBA_Next:
+    inc  ecx
+    cmp  ecx, BANNER_ART_H
+    jb   DBA_Loop
+    ret
+DrawBannerArt ENDP
+
+; ------------------------------------------------------------
+; DrawWinSparkles
+; 在棋盤上下外框與勝利橫幅上下緣畫出交替閃爍的星光（phase 遞增時移動）
+; ------------------------------------------------------------
+DrawWinSparkles PROC USES eax ebx ecx edx esi, phase:DWORD
+    ; ===== 清空棋盤上下框再畫彩色星光 =====
+    mov  eax, FRAME_COLOR
+    call SetTextColor
+    mov  dh, BOARD_Y
+    mov  dl, BOARD_X
+    call GotoxyO
+    INVOKE WriteSpaces, BOARD_W
+    mov  dh, BOARD_Y + BOARD_H - 1
+    mov  dl, BOARD_X
+    call GotoxyO
+    INVOKE WriteSpaces, BOARD_W
+
+    mov  eax, phase
+    and  eax, 1
+    shl  eax, 1                         ; 相位位移 0 或 2
+    add  eax, BOARD_X + 2
+    mov  ecx, eax                       ; ECX = 目前 x 座標
+    mov  esi, 0                         ; ESI = 第幾顆星
+DWS_FrameLoop:
+    cmp  ecx, BOARD_X + BOARD_W - 2
+    jae  DWS_Banner
+
+    mov  eax, esi
+    add  eax, phase
+    and  eax, 3
+    movzx eax, winFrameSparkles[eax]
+    call SetTextColor
+
+    mov  bl, '*'
+    mov  eax, esi
+    add  eax, phase
+    test eax, 1
+    jz   DWS_FramePut
+    mov  bl, '+'
+DWS_FramePut:
+    mov  dh, BOARD_Y
+    mov  dl, cl
+    call GotoxyO
+    mov  al, bl
+    call WriteChar
+
+    mov  dh, BOARD_Y + BOARD_H - 1
+    mov  dl, cl
+    call GotoxyO
+    mov  al, bl
+    call WriteChar
+
+    add  ecx, 4
+    inc  esi
+    jmp  DWS_FrameLoop
+
+    ; ===== 清空金色橫幅上下緣再畫星光 =====
+DWS_Banner:
+    mov  eax, WIN_FACE_COLOR
+    call SetTextColor
+    mov  dh, BANNER_Y
+    mov  dl, BANNER_X
+    call GotoxyO
+    INVOKE WriteSpaces, BANNER_FACE
+    mov  dh, BANNER_Y + BANNER_H - 2
+    mov  dl, BANNER_X
+    call GotoxyO
+    INVOKE WriteSpaces, BANNER_FACE
+
+    mov  eax, phase
+    inc  eax                            ; 與外框反相閃爍
+    and  eax, 1
+    shl  eax, 1
+    add  eax, BANNER_X + 2
+    mov  ecx, eax
+    mov  esi, 0
+DWS_BannerLoop:
+    cmp  ecx, BANNER_X + BANNER_FACE - 1
+    jae  DWS_Done
+
+    mov  eax, esi
+    add  eax, phase
+    and  eax, 3
+    movzx eax, winBannerSparkles[eax]
+    call SetTextColor
+
+    mov  bl, '+'
+    mov  eax, esi
+    add  eax, phase
+    test eax, 1
+    jz   DWS_BannerPut
+    mov  bl, '*'
+DWS_BannerPut:
+    mov  dh, BANNER_Y
+    mov  dl, cl
+    call GotoxyO
+    mov  al, bl
+    call WriteChar
+
+    mov  dh, BANNER_Y + BANNER_H - 2
+    mov  dl, cl
+    call GotoxyO
+    mov  al, bl
+    call WriteChar
+
+    add  ecx, 4
+    inc  esi
+    jmp  DWS_BannerLoop
+
+DWS_Done:
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+DrawWinSparkles ENDP
+
+; ------------------------------------------------------------
+; AnimateWin
+; 勝利動畫：
+;   1. 2048 勝利方塊彈跳閃耀兩次
+;   2. 棋盤由左上到右下掃過金色慶祝波浪
+;   3. 金色立體橫幅從中央展開
+;   4. YOU WIN! 像素字逐列掃入並點亮星光
+; ------------------------------------------------------------
+AnimateWin PROC USES eax ebx ecx edx esi edi
+    LOCAL diag:DWORD, rowIdx:DWORD, colIdx:DWORD
+
+    ; ===== 1. 2048 勝利方塊彈跳兩次 =====
+    mov  esi, 0
+AW_Pulse:
+    mov  ecx, 0
+AW_PulseBig:
+    cmp  board[ecx*4], WIN_VALUE
+    jb   AW_PulseBigNext
+    INVOKE TileXY, ecx
+    dec  eax
+    dec  edx
+    INVOKE DrawBox, eax, edx, TILE_W + 2, TILE_H + 2, board[ecx*4]
+AW_PulseBigNext:
+    inc  ecx
+    cmp  ecx, CELL_COUNT
+    jb   AW_PulseBig
+
+    mov  eax, 95
+    call Delay
+
+    mov  ecx, 0
+AW_PulseSmall:
+    cmp  board[ecx*4], WIN_VALUE
+    jb   AW_PulseSmallNext
+    INVOKE TileXY, ecx
+    dec  eax
+    dec  edx
+    INVOKE EraseRect, eax, edx, TILE_W + 2, TILE_H + 2
+    INVOKE DrawTile, ecx
+AW_PulseSmallNext:
+    inc  ecx
+    cmp  ecx, CELL_COUNT
+    jb   AW_PulseSmall
+
+    mov  eax, 65
+    call Delay
+    inc  esi
+    cmp  esi, 2
+    jb   AW_Pulse
+
+    ; ===== 2. 對角線金色波浪（diag = 0..7，最後一拍還原最後一格） =====
+    mov  diag, 0
+AW_Wave:
+    mov  rowIdx, 0
+AW_WaveRow:
+    mov  colIdx, 0
+AW_WaveCol:
+    mov  eax, rowIdx
+    add  eax, colIdx
+    mov  edx, diag
+    cmp  eax, edx
+    je   AW_FlashGold
+    dec  edx
+    cmp  eax, edx
+    je   AW_RestoreTile
+    jmp  AW_WaveNext
+AW_FlashGold:
+    cmp  diag, 6
+    ja   AW_WaveNext
+    INVOKE RCToIndex, rowIdx, colIdx
+    INVOKE DrawTileColor, eax, WIN_FACE_COLOR, WIN_EDGE_COLOR
+    jmp  AW_WaveNext
+AW_RestoreTile:
+    INVOKE RCToIndex, rowIdx, colIdx
+    INVOKE DrawTile, eax
+AW_WaveNext:
+    inc  colIdx
+    cmp  colIdx, BOARD_SIZE
+    jb   AW_WaveCol
+    inc  rowIdx
+    cmp  rowIdx, BOARD_SIZE
+    jb   AW_WaveRow
+
+    mov  eax, 55
+    call Delay
+    inc  diag
+    cmp  diag, 7
+    jbe  AW_Wave
+
+    ; ===== 3. 金色立體橫幅由中央展開 =====
+    mov  esi, 0
+AW_Expand:
+    mov  ebx, winExpW[esi*4]            ; EBX = w
+    mov  ecx, winExpH[esi*4]            ; ECX = h
+    mov  eax, BOARD_W
+    sub  eax, ebx
+    shr  eax, 1
+    add  eax, BOARD_X                   ; EAX = x
+    mov  edx, BOARD_H
+    sub  edx, ecx
+    shr  edx, 1
+    add  edx, BOARD_Y                   ; EDX = y
+    INVOKE DrawColorBox, eax, edx, ebx, ecx, WIN_FACE_COLOR, WIN_EDGE_COLOR
+    mov  eax, 45
+    call Delay
+    inc  esi
+    cmp  esi, 5
+    jb   AW_Expand
+
+    ; ===== 4. 逐列掃入 YOU WIN! 像素字、副標與星光 =====
+    INVOKE DrawBannerArt, 1, WIN_ART_COLOR1, WIN_FACE_COLOR, 45
+    INVOKE ShowColorText, OFFSET msgBannerWin, BANNER_X, BANNER_Y + 8, BANNER_FACE, WIN_FACE_COLOR
+    INVOKE DrawWinSparkles, 0
+    ret
+AnimateWin ENDP
+
+; ------------------------------------------------------------
+; AnimateLose
+; 失敗動畫：
+;   1. 棋盤外框紅光警示閃爍兩次
+;   2. 棋盤由上而下逐列暗化熄燈（保留數字）
+;   3. 深紅立體橫幅由上往下展開
+;   4. GAME OVER 像素字逐列掃入並顯示副標
+; ------------------------------------------------------------
+AnimateLose PROC USES eax ebx ecx edx esi
+    ; ===== 1. 棋盤外框紅光警示 =====
+    mov  ecx, 0
+AL_Flash:
+    INVOKE DrawBoardBorder, lightRed * 16
+    mov  eax, 75
+    call Delay
+    INVOKE DrawBoardBorder, red * 16
+    mov  eax, 75
+    call Delay
+    inc  ecx
+    cmp  ecx, 2
+    jb   AL_Flash
+    INVOKE DrawBoardBorder, FRAME_COLOR
+
+    ; ===== 2. 方塊由上而下逐列暗化 =====
+    mov  esi, 0                         ; ESI = 列 (0..3)
+AL_DimRow:
+    mov  ecx, 0                         ; ECX = 行 (0..3)
+AL_DimCol:
+    INVOKE RCToIndex, esi, ecx
+    cmp  board[eax*4], 0
+    je   AL_DimNext
+    INVOKE DrawTileColor, eax, LOSE_DIM_FACE, LOSE_DIM_EDGE
+AL_DimNext:
+    inc  ecx
+    cmp  ecx, BOARD_SIZE
+    jb   AL_DimCol
+    mov  eax, 90
+    call Delay
+    inc  esi
+    cmp  esi, BOARD_SIZE
+    jb   AL_DimRow
+
+    ; ===== 3. 深紅立體橫幅由上往下展開 =====
+    mov  esi, 0
+AL_Drop:
+    mov  ecx, loseDropH[esi*4]
+    INVOKE DrawColorBox, BANNER_X, BANNER_Y, BANNER_W, ecx, LOSE_FACE_COLOR, LOSE_EDGE_COLOR
+    mov  eax, 45
+    call Delay
+    inc  esi
+    cmp  esi, 5
+    jb   AL_Drop
+
+    ; ===== 4. 逐列掃入 GAME OVER 像素字與副標 =====
+    INVOKE DrawBannerArt, 0, LOSE_ART_COLOR1, LOSE_FACE_COLOR, 45
+    INVOKE ShowColorText, OFFSET msgBannerLose, BANNER_X, BANNER_Y + 8, BANNER_FACE, LOSE_SUB_COLOR
+    ret
+AnimateLose ENDP
+
+; ------------------------------------------------------------
+; WaitEndAnim
+; 結束畫面待機迴圈：持續播放勝利／失敗循環動畫，同時監聽 R / Q
+; 回傳：EAX = KEY_RESTART 或 KEY_QUIT
+; ------------------------------------------------------------
+WaitEndAnim PROC USES ebx ecx edx esi
+    LOCAL tick:DWORD, animStep:DWORD
+
+    mov  tick, 0
+    mov  animStep, 0
+
+WEA_Loop:
+    mov  eax, 15
+    call Delay
+    call ReadKey
+    jz   WEA_Anim
+
+    cmp  al, 'r'
+    je   WEA_Restart
+    cmp  al, 'R'
+    je   WEA_Restart
+    cmp  al, 'q'
+    je   WEA_Quit
+    cmp  al, 'Q'
+    je   WEA_Quit
+
+WEA_Anim:
+    inc  tick
+    cmp  gameState, STATE_WON
+    je   WEA_WinTick
+
+    ; ===== 失敗待機動畫（約 420ms 切換一次呼吸色與邊框） =====
+    cmp  tick, 28
+    jb   WEA_Loop
+    mov  tick, 0
+    inc  animStep
+
+    test animStep, 1
+    jz   WEA_LoseA
+    INVOKE DrawBannerArt, 0, LOSE_ART_COLOR2, LOSE_FACE_COLOR, 0
+    INVOKE DrawBoardBorder, red * 16
+    jmp  WEA_Loop
+WEA_LoseA:
+    INVOKE DrawBannerArt, 0, LOSE_ART_COLOR1, LOSE_FACE_COLOR, 0
+    INVOKE DrawBoardBorder, FRAME_COLOR
+    jmp  WEA_Loop
+
+    ; ===== 勝利待機動畫（180ms 更新星光、2048 彩虹標題與閃爍字） =====
+WEA_WinTick:
+    cmp  tick, 12
+    jb   WEA_Loop
+    mov  tick, 0
+    inc  animStep
+
+    mov  eax, animStep
+    and  eax, 3
+    mov  titleColorShift, al
+    INVOKE DrawTitle
+    INVOKE DrawWinSparkles, animStep
+
+    test animStep, 1
+    jz   WEA_WinA
+    INVOKE DrawBannerArt, 1, WIN_ART_COLOR2, WIN_FACE_COLOR, 0
+    jmp  WEA_Loop
+WEA_WinA:
+    INVOKE DrawBannerArt, 1, WIN_ART_COLOR1, WIN_FACE_COLOR, 0
+    jmp  WEA_Loop
+
+WEA_Restart:
+    mov  titleColorShift, 0
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    mov  eax, KEY_RESTART
+    ret
+
+WEA_Quit:
+    mov  titleColorShift, 0
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    mov  eax, KEY_QUIT
+    ret
+WaitEndAnim ENDP
+
+; ------------------------------------------------------------
 ; TileColorIndex
 ; 輸入：val = 方塊數值
 ; 回傳：EAX = 顏色表索引（= 2 的次方數，空格是 0）
@@ -1495,5 +2081,40 @@ ShowText PROC USES eax ebx edx, msgPtr:DWORD, x:DWORD, row:DWORD, areaW:DWORD
 ST_Done:
     ret
 ShowText ENDP
+
+; ------------------------------------------------------------
+; ShowColorText
+; 用指定配色清空 [x, x + areaW) 並置中印出文字（橫幅副標用）
+; ------------------------------------------------------------
+ShowColorText PROC USES eax ebx edx, msgPtr:DWORD, x:DWORD, row:DWORD, areaW:DWORD, textColor:DWORD
+    mov  eax, textColor
+    call SetTextColor
+
+    mov  eax, row
+    mov  dh, al
+    mov  eax, x
+    mov  dl, al
+    call GotoxyO
+    INVOKE WriteSpaces, areaW
+
+    cmp  msgPtr, 0
+    je   SCT_Done
+    INVOKE Str_length, msgPtr
+    mov  ebx, areaW
+    sub  ebx, eax
+    shr  ebx, 1
+    mov  eax, row
+    mov  dh, al
+    mov  eax, x
+    add  eax, ebx
+    mov  dl, al
+    call GotoxyO
+    mov  edx, msgPtr
+    call WriteString
+SCT_Done:
+    mov  eax, PAGE_COLOR
+    call SetTextColor
+    ret
+ShowColorText ENDP
 
 END main
